@@ -1,3 +1,4 @@
+from .k8s_provisioner import provision_tenant_namespace
 from rest_framework import serializers
 from .models import Tenant, Domain
 
@@ -24,19 +25,23 @@ class TenantSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         subdomain = validated_data.pop('subdomain')
-
-        # schema_name must be lowercase, no dots/dashes issues — enforce it here
         schema_name = subdomain.lower().strip()
 
         tenant = Tenant.objects.create(
             schema_name=schema_name,
-            status="active",
+            status="provisioning",  # honest state while k8s work happens
             **validated_data
         )
-        # This is the line that actually creates the domain mapping
         Domain.objects.create(
             domain=f"{schema_name}.nexus.local",
             tenant=tenant,
             is_primary=True,
         )
+
+        # Real Kubernetes provisioning — this is the actual infrastructure moment
+        provision_tenant_namespace(schema_name)
+
+        tenant.status = "active"
+        tenant.save(update_fields=["status"])
+
         return tenant
