@@ -5,7 +5,7 @@ from kubernetes.client.rest import ApiException
 def get_k8s_clients():
     """Load kubeconfig and return API clients we need."""
     config.load_kube_config()  # reads ~/.kube/config
-    return client.CoreV1Api(), client.AppsV1Api(), client.AutoscalingV2Api()
+    return client.CoreV1Api(), client.AppsV1Api(), client.AutoscalingV2Api(), client.NetworkingV1Api()
 
 
 def provision_tenant_namespace(schema_name: str):
@@ -13,7 +13,7 @@ def provision_tenant_namespace(schema_name: str):
     Creates a real Kubernetes namespace + Deployment + Service for a tenant.
     This is what makes 'Deploying containers... Starting pods...' real.
     """
-    core_v1, apps_v1, autoscaling_v1 = get_k8s_clients()
+    core_v1, apps_v1, autoscaling_v1, networking_v1 = get_k8s_clients()
     namespace_name = f"tenant-{schema_name}"
 
     # 1. Create the namespace — this is the real isolation boundary
@@ -110,6 +110,40 @@ def provision_tenant_namespace(schema_name: str):
     )
     try:
         autoscaling_v1.create_namespaced_horizontal_pod_autoscaler(namespace=namespace_name, body=hpa)
+    except ApiException as e:
+        if e.status != 409:
+            raise
+
+    # 5. Ingress — routes {subdomain}.nexus.local to this tenant's Service
+    ingress = client.V1Ingress(
+        metadata=client.V1ObjectMeta(
+            name=f"{schema_name}-ingress",
+            namespace=namespace_name,
+        ),
+        spec=client.V1IngressSpec(
+            rules=[
+                client.V1IngressRule(
+                    host=f"{schema_name}.nexus.local",
+                    http=client.V1HTTPIngressRuleValue(
+                        paths=[
+                            client.V1HTTPIngressPath(
+                                path="/",
+                                path_type="Prefix",
+                                backend=client.V1IngressBackend(
+                                    service=client.V1IngressServiceBackend(
+                                        name=f"{schema_name}-svc",
+                                        port=client.V1ServiceBackendPort(number=80),
+                                    )
+                                ),
+                            )
+                        ]
+                    ),
+                )
+            ]
+        ),
+    )
+    try:
+        networking_v1.create_namespaced_ingress(namespace=namespace_name, body=ingress)
     except ApiException as e:
         if e.status != 409:
             raise
