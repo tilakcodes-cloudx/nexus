@@ -1,0 +1,15 @@
+version: '3.8'
+services:
+  postgres:
+    image: postgres:16
+    container_name: nexus_postgres
+    environment:
+      POSTGRES_USER: nexus_admin
+      POSTGRES_PASSWORD: changeme_dev_only
+      POSTGRES_DB: nexus_core
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+volumes:
+  pgdata:
