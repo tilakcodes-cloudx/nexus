@@ -5,7 +5,7 @@ from kubernetes.client.rest import ApiException
 def get_k8s_clients():
     """Load kubeconfig and return API clients we need."""
     config.load_kube_config()  # reads ~/.kube/config
-    return client.CoreV1Api(), client.AppsV1Api()
+    return client.CoreV1Api(), client.AppsV1Api(), client.AutoscalingV2Api()
 
 
 def provision_tenant_namespace(schema_name: str):
@@ -13,7 +13,7 @@ def provision_tenant_namespace(schema_name: str):
     Creates a real Kubernetes namespace + Deployment + Service for a tenant.
     This is what makes 'Deploying containers... Starting pods...' real.
     """
-    core_v1, apps_v1 = get_k8s_clients()
+    core_v1, apps_v1, autoscaling_v1 = get_k8s_clients()
     namespace_name = f"tenant-{schema_name}"
 
     # 1. Create the namespace — this is the real isolation boundary
@@ -67,6 +67,37 @@ def provision_tenant_namespace(schema_name: str):
     )
     try:
         core_v1.create_namespaced_service(namespace=namespace_name, body=service)
+    except ApiException as e:
+        if e.status != 409:
+            raise
+
+    # 4. HPA — this is what makes "50,000 users arrive" real instead of animated
+    hpa = client.V2HorizontalPodAutoscaler(
+        metadata=client.V1ObjectMeta(name=f"{schema_name}-hpa", namespace=namespace_name),
+        spec=client.V2HorizontalPodAutoscalerSpec(
+            scale_target_ref=client.V2CrossVersionObjectReference(
+                api_version="apps/v1",
+                kind="Deployment",
+                name=deployment_name,
+            ),
+            min_replicas=2,
+            max_replicas=10,
+            metrics=[
+                client.V2MetricSpec(
+                    type="Resource",
+                    resource=client.V2ResourceMetricSource(
+                        name="cpu",
+                        target=client.V2MetricTarget(
+                            type="Utilization",
+                            average_utilization=50,  # scale up once pods average 50% CPU
+                        ),
+                    ),
+                )
+            ],
+        )
+    )
+    try:
+        autoscaling_v1.create_namespaced_horizontal_pod_autoscaler(namespace=namespace_name, body=hpa)
     except ApiException as e:
         if e.status != 409:
             raise
