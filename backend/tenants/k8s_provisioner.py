@@ -5,7 +5,7 @@ from kubernetes.client.rest import ApiException
 def get_k8s_clients():
     """Load kubeconfig and return API clients we need."""
     config.load_kube_config()  # reads ~/.kube/config
-    return client.CoreV1Api(), client.AppsV1Api(), client.AutoscalingV2Api(), client.NetworkingV1Api()
+    return client.CoreV1Api(), client.AppsV1Api(), client.AutoscalingV2Api(), client.NetworkingV1Api(), client.CustomObjectsApi()
 
 
 def provision_tenant_namespace(schema_name: str):
@@ -13,7 +13,7 @@ def provision_tenant_namespace(schema_name: str):
     Creates a real Kubernetes namespace + Deployment + Service for a tenant.
     This is what makes 'Deploying containers... Starting pods...' real.
     """
-    core_v1, apps_v1, autoscaling_v1, networking_v1 = get_k8s_clients()
+    core_v1, apps_v1, autoscaling_v1, networking_v1, custom_api = get_k8s_clients()
     namespace_name = f"tenant-{schema_name}"
 
     # 1. Create the namespace — this is the real isolation boundary
@@ -113,6 +113,34 @@ def provision_tenant_namespace(schema_name: str):
     except ApiException as e:
         if e.status != 409:
             raise
+    # 4.5 Certificate — cert-manager watches this and generates a real TLS cert + secret
+    certificate = {
+        "apiVersion": "cert-manager.io/v1",
+        "kind": "Certificate",
+        "metadata": {
+            "name": f"{schema_name}-tls",
+            "namespace": namespace_name,
+        },
+        "spec": {
+            "secretName": f"{schema_name}-tls-secret",
+            "dnsNames": [f"{schema_name}.nexus.local"],
+            "issuerRef": {
+                "name": "nexus-selfsigned-issuer",
+                "kind": "ClusterIssuer",
+            },
+        },
+    }
+    try:
+        custom_api.create_namespaced_custom_object(
+            group="cert-manager.io",
+            version="v1",
+            namespace=namespace_name,
+            plural="certificates",
+            body=certificate,
+        )
+    except ApiException as e:
+        if e.status != 409:
+            raise
 
     # 5. Ingress — routes {subdomain}.nexus.local to this tenant's Service
     ingress = client.V1Ingress(
@@ -121,6 +149,12 @@ def provision_tenant_namespace(schema_name: str):
             namespace=namespace_name,
         ),
         spec=client.V1IngressSpec(
+            tls=[
+                client.V1IngressTLS(
+                    hosts=[f"{schema_name}.nexus.local"],
+                    secret_name=f"{schema_name}-tls-secret",
+                )
+            ],
             rules=[
                 client.V1IngressRule(
                     host=f"{schema_name}.nexus.local",
