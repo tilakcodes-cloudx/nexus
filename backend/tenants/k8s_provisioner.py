@@ -46,6 +46,18 @@ def provision_tenant_namespace(schema_name: str):
                             requests={"cpu": "50m", "memory": "64Mi"},
                             limits={"cpu": "200m", "memory": "128Mi"},
                         ),
+                        liveness_probe=client.V1Probe(
+                            http_get=client.V1HTTPGetAction(path="/", port=80),
+                            initial_delay_seconds=5,
+                            period_seconds=10,
+                            failure_threshold=3,
+                        ),
+                        readiness_probe=client.V1Probe(
+                            http_get=client.V1HTTPGetAction(path="/", port=80),
+                            initial_delay_seconds=2,
+                            period_seconds=5,
+                            failure_threshold=3,
+                        ),
                     )
                 ])
             )
