@@ -1,0 +1,262 @@
+# ============================================================================
+#  NEXUS — Tenant Infrastructure as Code
+# ----------------------------------------------------------------------------
+#  Every tenant on the platform is declared in tenants.tf and reconciled by
+#  Terraform. This file defines WHAT a tenant is; tenants.tf defines WHICH
+#  tenants exist.
+#
+#  Design note: these resources are intentionally identical to what the Django
+#  provisioner creates at runtime, so the platform has one consistent shape
+#  whether a tenant arrives via self-service or via a Git commit.
+# ============================================================================
+
+locals {
+  # Common labels applied to every resource so `kubectl get all -l managed-by=terraform`
+  # can prove, live, which infrastructure is code-managed.
+  common_labels = {
+    "app.kubernetes.io/part-of"    = "nexus"
+    "app.kubernetes.io/managed-by" = "terraform"
+    "nexus.io/provisioned-by"      = "gitops"
+  }
+}
+
+# ---------------------------------------------------------------------------
+# 1. NAMESPACE — the compute isolation boundary for a tenant
+# ---------------------------------------------------------------------------
+resource "kubernetes_namespace" "tenant" {
+  for_each = var.tenants
+
+  metadata {
+    name = "tenant-${each.key}"
+
+    labels = merge(local.common_labels, {
+      "nexus.io/tenant" = each.key
+      "nexus.io/tier"   = each.value.tier
+    })
+
+    annotations = {
+      "nexus.io/display-name" = each.value.display_name
+    }
+  }
+}
+
+# ---------------------------------------------------------------------------
+# 2. RESOURCE QUOTA — a tenant cannot starve its neighbours
+#    (This is the "secure, scalable platform" requirement made real:
+#     noisy-neighbour protection enforced by the control plane, not by trust.)
+# ---------------------------------------------------------------------------
+resource "kubernetes_resource_quota" "tenant" {
+  for_each = var.tenants
+
+  metadata {
+    name      = "${each.key}-quota"
+    namespace = kubernetes_namespace.tenant[each.key].metadata[0].name
+    labels    = local.common_labels
+  }
+
+  spec {
+    hard = {
+      "requests.cpu"    = "${each.value.max_replicas * 50}m"
+      "requests.memory" = "${each.value.max_replicas * 64}Mi"
+      "limits.cpu"      = "${each.value.max_replicas * 200}m"
+      "limits.memory"   = "${each.value.max_replicas * 256}Mi"
+      "pods"            = each.value.max_replicas + 5
+    }
+  }
+}
+
+# ---------------------------------------------------------------------------
+# 3. NETWORK POLICY — deny-by-default between tenants
+#    Tenant A cannot reach Tenant B. Ingress is allowed only from within the
+#    tenant's own namespace. This is enforced isolation, not asserted isolation.
+# ---------------------------------------------------------------------------
+resource "kubernetes_network_policy" "tenant_isolation" {
+  for_each = var.tenants
+
+  metadata {
+    name      = "${each.key}-deny-cross-tenant"
+    namespace = kubernetes_namespace.tenant[each.key].metadata[0].name
+    labels    = local.common_labels
+  }
+
+  spec {
+    pod_selector {}
+
+    policy_types = ["Ingress"]
+
+    ingress {
+      from {
+        namespace_selector {
+          match_labels = {
+            "nexus.io/tenant" = each.key
+          }
+        }
+      }
+    }
+  }
+}
+
+# ---------------------------------------------------------------------------
+# 4. DEPLOYMENT — the tenant's workload
+# ---------------------------------------------------------------------------
+resource "kubernetes_deployment" "tenant_app" {
+  for_each = var.tenants
+
+  metadata {
+    name      = "${each.key}-app"
+    namespace = kubernetes_namespace.tenant[each.key].metadata[0].name
+    labels    = merge(local.common_labels, { "nexus.io/tenant" = each.key })
+  }
+
+  spec {
+    # The HPA owns replica count after creation. Terraform sets the initial
+    # value and then stops fighting the controller — see lifecycle block below.
+    replicas = each.value.min_replicas
+
+    selector {
+      match_labels = {
+        app = "${each.key}-app"
+      }
+    }
+
+    template {
+      metadata {
+        labels = merge(local.common_labels, {
+          app               = "${each.key}-app"
+          "nexus.io/tenant" = each.key
+        })
+      }
+
+      spec {
+        # Hardening: containers do not run as root and cannot escalate privilege.
+        security_context {
+          run_as_non_root = true
+          run_as_user     = 101 # nginx unprivileged uid
+          fs_group        = 101
+        }
+
+        container {
+          name  = "app"
+          image = each.value.image
+
+          port {
+            container_port = 8080
+            name           = "http"
+          }
+
+          # Requests drive HPA maths; limits cap the blast radius of one tenant.
+          resources {
+            requests = {
+              cpu    = "50m"
+              memory = "64Mi"
+            }
+            limits = {
+              cpu    = "200m"
+              memory = "256Mi"
+            }
+          }
+
+          security_context {
+            allow_privilege_escalation = false
+            read_only_root_filesystem  = false
+            run_as_non_root            = true
+            run_as_user                = 101
+
+            capabilities {
+              drop = ["ALL"]
+            }
+          }
+
+          liveness_probe {
+            http_get {
+              path = "/"
+              port = 8080
+            }
+            initial_delay_seconds = 5
+            period_seconds        = 10
+          }
+
+          readiness_probe {
+            http_get {
+              path = "/"
+              port = 8080
+            }
+            initial_delay_seconds = 3
+            period_seconds        = 5
+          }
+        }
+      }
+    }
+  }
+
+  # The HorizontalPodAutoscaler is the authority on replica count once the
+  # deployment exists. Without this, `terraform apply` and the HPA would fight:
+  # Terraform would reset replicas to min, the HPA would scale it back up, and
+  # every plan would show spurious drift. Ignoring the field hands ownership
+  # to the controller that is meant to own it.
+  lifecycle {
+    ignore_changes = [spec[0].replicas]
+  }
+}
+
+# ---------------------------------------------------------------------------
+# 5. SERVICE — stable address + internal load balancing across pods
+# ---------------------------------------------------------------------------
+resource "kubernetes_service" "tenant_svc" {
+  for_each = var.tenants
+
+  metadata {
+    name      = "${each.key}-svc"
+    namespace = kubernetes_namespace.tenant[each.key].metadata[0].name
+    labels    = merge(local.common_labels, { "nexus.io/tenant" = each.key })
+  }
+
+  spec {
+    selector = {
+      app = "${each.key}-app"
+    }
+
+    port {
+      port        = 80
+      target_port = 8080
+      protocol    = "TCP"
+    }
+
+    type = "ClusterIP"
+  }
+}
+
+# ---------------------------------------------------------------------------
+# 6. HORIZONTAL POD AUTOSCALER — elasticity, declared
+# ---------------------------------------------------------------------------
+resource "kubernetes_horizontal_pod_autoscaler_v2" "tenant_hpa" {
+  for_each = var.tenants
+
+  metadata {
+    name      = "${each.key}-hpa"
+    namespace = kubernetes_namespace.tenant[each.key].metadata[0].name
+    labels    = merge(local.common_labels, { "nexus.io/tenant" = each.key })
+  }
+
+  spec {
+    min_replicas = each.value.min_replicas
+    max_replicas = each.value.max_replicas
+
+    scale_target_ref {
+      api_version = "apps/v1"
+      kind        = "Deployment"
+      name        = kubernetes_deployment.tenant_app[each.key].metadata[0].name
+    }
+
+    metric {
+      type = "Resource"
+      resource {
+        name = "cpu"
+        target {
+          type                = "Utilization"
+          average_utilization = each.value.cpu_target
+        }
+      }
+    }
+  }
+}

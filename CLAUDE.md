@@ -1,0 +1,107 @@
+# NEXUS — Project Context for Claude Code
+
+## What this is
+NEXUS is a self-hosted, multi-tenant cloud platform ("the AWS experience on your own
+hardware"). Single-node Ubuntu server running k3s. It provisions genuinely isolated
+tenants — each gets a Postgres schema, a k8s namespace, Deployment, Service, and
+HorizontalPodAutoscaler — reachable at {tenant}.orcanexus.online.
+
+Final-year BCA project AND a real product being pitched to colleges. Founding principle:
+**every capability must be backed by real infrastructure. No simulated or faked demos.
+If something is synthetic, it is labelled as such in the UI.**
+
+## Architecture
+- **Frontend:** Next.js 14 (production build), ~/nexus/nexus-frontend. systemd unit
+  `nexus-frontend` on :3000. Key files: app/*/page.jsx, lib/api.js, lib/auth.js.
+  Rebuild after JSX changes: `cd nexus-frontend && npm run build` then restart the unit.
+- **Backend:** Django + DRF + Channels (ASGI), ~/nexus/backend. systemd unit
+  `nexus-backend` (uvicorn) on :8000. Apps: tenants/, infra/, accounts/.
+  django-tenants (schema-per-tenant). venv at ~/nexus/backend/venv.
+- **Orchestration:** k3s. kubectl config at /home/orcab/.kube/config. kubectl at
+  /usr/local/bin/kubectl. helm installed.
+- **Provisioning (Django path):** backend/tenants/k8s_provisioner.py — creates/deletes
+  namespaces, ConfigMaps, Deployments, Services, HPAs, Ingress, Certificates.
+- **Provisioning (Terraform path):** terraform/main.tf — SEPARATE definition of a tenant.
+  See "Dual-path problem" below.
+- **Routing:** Traefik (clusterIP 10.43.240.242) + Cloudflare Tunnel (systemd `cloudflared`,
+  /etc/cloudflared/config.yml, wildcard *.orcanexus.online). cert-manager for TLS.
+- **DB:** PostgreSQL 16, creds via env vars (DB_NAME/DB_USER/DB_PASSWORD/DB_HOST/DB_PORT).
+- **Monitoring:** metrics-server (working). Prometheus/Grafana being added in `monitoring` ns.
+
+## Live tenants (DO NOT TOUCH without explicit confirmation)
+tilak, chaitanya, umbrella, ssmrv, demo2, bba, jb — seven live namespaces, all running 2/2.
+`tilak` holds the /my-site demo login and runs a live game at tilak.orcanexus.online.
+`stark` was deleted; do not recreate it (removed from terraform.tfvars 2026-07-26).
+
+## Hard rules (learned the hard way — violating these has cost hours)
+1. **Back up before editing:** `cp file file.bak` first, always.
+2. **No silent failures.** Never swallow exceptions, never fake success. Surface real errors.
+   Past bugs: dead `n.ok||n.status` showed green over failed deploys; bare `except:` in
+   kubectl calls returned zeros; swallowed 409s meant deploys never rolled pods.
+3. **Never run destructive commands** (schema drop, namespace/tenant delete, helm uninstall,
+   kubectl delete or terraform apply/destroy on tenant resources) without showing the exact
+   command first and getting confirmation. Prefer saved-plan form for terraform
+   (`plan -out=tfplan` then `apply tfplan`).
+4. **Surgical patches over full-file rewrites.** Match exact strings; if a pattern doesn't
+   match, stop and report — don't write.
+5. **systemd units don't inherit the shell environment.** Env vars (KUBECONFIG, PATH) must be
+   declared in the unit file. Backend needs Environment=KUBECONFIG=/home/orcab/.kube/config
+   and PATH including /usr/local/bin.
+6. **Every change ends with a verification command** proving it works from the terminal.
+7. **Restart services after changes:** backend/systemd → `sudo systemctl restart nexus-backend`;
+   frontend JSX → rebuild then `sudo systemctl restart nexus-frontend`.
+8. **ConfigMaps: 1MiB limit, mount read-only.** Can't hold large files or accept writes.
+
+## Known gotchas
+- HPA reverts imperative `kubectl scale`; change minReplicas or deployment spec instead.
+- Terraform-managed replicas conflict with HPA — use lifecycle ignore_changes on replicas.
+- nginx:alpine crashes under non-root; use nginxinc/nginx-unprivileged:alpine if needed.
+- Redeploying a tenant must roll pods (site-hash annotation on pod template) or new HTML
+  won't take effect.
+- Bracketed-paste can mangle terminal input; prefer writing files over pasting long commands.
+
+## Dual-path problem (architectural — decided: patch both for now, converge on Terraform later)
+There are TWO independent definitions of "what a tenant is": k8s_provisioner.py (Django) and
+terraform/main.tf. They have diverged. Long-term plan is to converge on Terraform as the
+single source of truth (matches README's GitOps/IaC story), but that requires careful
+tenant-by-tenant `terraform import` of live state and is deferred to its own dedicated phase.
+For now: keep both, patch to parity when needed. Any manual kubectl delete can re-drift
+Terraform state — reconcile when it happens.
+
+## Known issues — scheduled work (do NOT fix mid-sprint; slotted into phases)
+- **NetworkPolicy gap:** Only ssmrv has deny-by-default (`ssmrv-deny-cross-tenant`, Terraform-
+  managed, proven running). The 6 Django-provisioned tenants have NO NetworkPolicy and NO
+  ResourceQuota — any one can starve the node, cross-tenant traffic isn't blocked. README
+  claims full isolation; currently asserted, not enforced. → Isolation phase. Reuse the proven
+  ssmrv policy spec from main.tf.
+- **ssmrv unreachable:** Has Deployment + Service but no Ingress/TLS cert (oldest tenant,
+  predates ingress wiring). ssmrv.orcanexus.online doesn't load. → fix in isolation phase.
+- **Secrets in plaintext:** DB creds in env/config. → Phase 2.
+- **Django SECRET_KEY was committed to git history** (private repo); moved to env var,
+  rotation pending in Secrets phase — rotation will invalidate all sessions/JWTs.
+  Detail: the key was hardcoded in settings.py:14 and pushed in commit a4580fb (Phase 1),
+  so it is still readable in history. It now reads `os.getenv('DJANGO_SECRET_KEY')` from
+  the gitignored backend/.env, same value, so nothing was signed out. NOTE: .env also holds
+  an unrelated older `SECRET_KEY` with a DIFFERENT value — do not switch settings.py to that
+  name, it would silently rotate the key. SIMPLE_JWT sets no SIGNING_KEY, so this key signs
+  every tenant's access/refresh tokens. → rotate in Secrets phase.
+
+## Build plan (phases — do in order, verify each before next)
+1. Observability — Prometheus + Grafana, per-tenant dashboards. (IN PROGRESS)
+2. Secrets management — move plaintext creds to k8s Secrets.
+3. Scale-to-zero + cost accounting (AWS-equivalent-cost dashboard).
+4. Backups & restore — scheduled per-tenant schema dumps + one-click restore.
+5. File/media storage — writable per-tenant volume (also solves large media like videos).
+6. Isolation + CI/CD security gates — NetworkPolicy+quotas for all tenants (canary on demo2
+   first), verify SAST/SCA/IaC scanning fail builds on findings. Fixes the isolation gaps above.
+7. Front-end polish to production/premium tier.
+(Deferred, own phase: converge dual provisioning path onto Terraform.)
+
+## Verification standard
+A capability counts only if it can be proven from a terminal. After each change, provide the
+exact command that confirms it works (kubectl get, curl, psql \dn, etc.). A phase is done when
+verified, not when it looks done.
+
+## Recently completed
+- Terraform state reconciled: removed 6 phantom `stark` resources; state now matches cluster
+  (only ssmrv's 6 resources Terraform-managed). Backups: nexus.tfstate.bak-*, terraform.tfvars.bak.

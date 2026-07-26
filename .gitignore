@@ -17,6 +17,39 @@ build/
 *.pem
 *.key
 
+# Helm values files that carry credentials (e.g. grafana adminPassword).
+# Keep these outside the repo; commit a *-values.example.yaml instead.
+monitoring-values.yaml
+*-values.secret.yaml
+*secrets*.yaml
+*secrets*.yml
+
+# Terraform — state can contain resource attributes and secrets in plaintext,
+# and is environment-specific. The provider lock file IS committed on purpose.
+*.tfstate
+*.tfstate.*
+*.tfstate.backup
+.terraform/
+tfplan
+*.tfplan
+crash.log
+
+# Editor / working backups made before surgical edits
+*.bak
+*.bak[0-9]
+*.orig
+*.rej
+
+# Build artefacts and archives
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+
+# Runtime logs
+logs/
+*.log
+
 # OS
 .DS_Store
 

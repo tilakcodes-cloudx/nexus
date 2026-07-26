@@ -11,17 +11,31 @@ load_dotenv()
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-0*kda+80ym3c^jn67^=ot64yl(c&jm#(=eaz7k@kefj3hggi&0'
+# Read from backend/.env (gitignored). Note this is DJANGO_SECRET_KEY, not
+# SECRET_KEY — .env carries an unrelated older SECRET_KEY with a different
+# value, and picking that one up would silently invalidate every session/JWT.
+# The value here is unchanged from the one previously hardcoded; rotation is
+# deferred to the Secrets phase because it signs out all tenant users.
+SECRET_KEY = os.getenv('DJANGO_SECRET_KEY')
+if not SECRET_KEY:
+    raise RuntimeError(
+        "DJANGO_SECRET_KEY is not set. Add it to backend/.env — refusing to "
+        "start rather than fall back to an insecure default."
+    )
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
 
-ALLOWED_HOSTS = ['nexus.local', '.nexus.local', 'localhost', '127.0.0.1']  # dev-only — tighten before any public exposure
+ALLOWED_HOSTS = ['nexus.local', '.nexus.local', '192.168.31.100', 'localhost', '127.0.0.1', '*']  # dev-only — tighten before any public exposure
 
 # Application definition
 SHARED_APPS = [
+    'daphne',
     'django_tenants',
     'tenants',
+    'infra',
+    'security',
+    'containers',
     'django.contrib.contenttypes',
     'django.contrib.auth',
     'django.contrib.admin',
@@ -39,7 +53,7 @@ TENANT_APPS = [
     'django.contrib.admin',
     'django.contrib.sessions',
     'django.contrib.messages',
-    'accounts',
+    'security',
 ]
 
 INSTALLED_APPS = list(SHARED_APPS) + [app for app in TENANT_APPS if app not in SHARED_APPS]
@@ -116,3 +130,34 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # CORS - dev only, tighten before any public exposure
 CORS_ALLOW_ALL_ORIGINS = True
+ASGI_APPLICATION = "nexus_core.asgi.application"
+
+CHANNEL_LAYERS = {
+    "default": {
+        "BACKEND": "channels_redis.core.RedisChannelLayer",
+        "CONFIG": {
+            "hosts": [("localhost", 6379)],
+        },
+    },
+}
+
+
+# ============================================================
+#  Authentication — DRF + SimpleJWT (added for NEXUS auth)
+# ============================================================
+from datetime import timedelta
+
+REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES': (
+        'rest_framework_simplejwt.authentication.JWTAuthentication',
+    ),
+    'DEFAULT_PERMISSION_CLASSES': (
+        'rest_framework.permissions.IsAuthenticated',
+    ),
+}
+
+SIMPLE_JWT = {
+    'ACCESS_TOKEN_LIFETIME': timedelta(hours=8),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
+    'ROTATE_REFRESH_TOKENS': True,
+}
