@@ -85,6 +85,17 @@ Terraform state — reconcile when it happens.
   an unrelated older `SECRET_KEY` with a DIFFERENT value — do not switch settings.py to that
   name, it would silently rotate the key. SIMPLE_JWT sets no SIGNING_KEY, so this key signs
   every tenant's access/refresh tokens. → rotate in Secrets phase.
+- **ALLOWED_HOSTS contains a `'*'` wildcard** (settings.py, committed in 4c32d93). This
+  disables Django's host-header validation entirely, which opens the door to host-header
+  poisoning — cache poisoning and password-reset links pointing at an attacker's domain.
+  Currently masked by the platform being reachable only via Traefik/Cloudflare Tunnel, but
+  it is not a real control. Tighten to explicit hosts (nexus.local, .nexus.local,
+  .orcanexus.online, 192.168.31.100, localhost, 127.0.0.1) → before/during Secrets phase.
+- **backend/verify_secretkey.sh** — kept, and its section-2 bug is fixed. It used
+  `curl -o` into /tmp; when that path was unwritable curl aborted with a write error and
+  reported HTTP 000, which read as "service down" while the service was healthy. Now
+  captures responses in-memory, no temp files. Reusable in the Secrets phase to prove a
+  key rotation did (or did not) invalidate sessions. Low priority.
 
 ## Build plan (phases — do in order, verify each before next)
 1. Observability — Prometheus + Grafana, per-tenant dashboards. (IN PROGRESS)
