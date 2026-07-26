@@ -12,8 +12,13 @@ dist/
 build/
 
 # Env / secrets
+# .env.* catches timestamped backups (.env.bak-215401) that *.bak misses.
 .env
-.env.local
+.env.*
+*.env
+*.env.*
+!.env.example
+!.env.sample
 *.pem
 *.key
 
