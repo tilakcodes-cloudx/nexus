@@ -1,5 +1,11 @@
 # NEXUS — Project Context for Claude Code
 
+## STOPPED HERE (2026-07-27)
+Phase 1 done + all work committed/pushed. Isolation phase mid-flight — demo2 verified
+but not codified and no quota.
+NEXT: add demo2 ResourceQuota, codify demo2 into Terraform, then roll NetworkPolicy+quota
+to the other 5 tenants (canary each).
+
 ## What this is
 NEXUS is a self-hosted, multi-tenant cloud platform ("the AWS experience on your own
 hardware"). Single-node Ubuntu server running k3s. It provisions genuinely isolated
@@ -26,7 +32,8 @@ If something is synthetic, it is labelled as such in the UI.**
 - **Routing:** Traefik (clusterIP 10.43.240.242) + Cloudflare Tunnel (systemd `cloudflared`,
   /etc/cloudflared/config.yml, wildcard *.orcanexus.online). cert-manager for TLS.
 - **DB:** PostgreSQL 16, creds via env vars (DB_NAME/DB_USER/DB_PASSWORD/DB_HOST/DB_PORT).
-- **Monitoring:** metrics-server (working). Prometheus/Grafana being added in `monitoring` ns.
+- **Monitoring:** metrics-server + kube-prometheus-stack (Prometheus, Grafana, Alertmanager,
+  kube-state-metrics, node-exporter) in the `monitoring` ns. Working — see Recently completed.
 
 ## Live tenants (DO NOT TOUCH without explicit confirmation)
 tilak, chaitanya, umbrella, ssmrv, demo2, bba, jb — seven live namespaces, all running 2/2.
@@ -89,22 +96,35 @@ Terraform state — reconcile when it happens.
   reported HTTP 000, which read as "service down" while the service was healthy. Now
   captures responses in-memory, no temp files. Reusable in the Secrets phase to prove a
   key rotation did (or did not) invalidate sessions. Low priority.
+- **nexus-ops/fix-ip.sh reverts the ALLOWED_HOSTS fix.** Its section-2 Python block does a
+  full-line `re.sub` on ALLOWED_HOSTS and writes a literal ending in `'*'` — it is not an
+  append. So once ALLOWED_HOSTS is tightened, the next run of fix-ip.sh (i.e. the next
+  network change) silently puts the wildcard back, and prints "ALLOWED_HOSTS updated" as
+  if it succeeded. Patch fix-ip.sh in the SAME change that tightens settings.py, not after.
+  Committed as-is in 5ed72ac (honest current state). → Phase 2, with ALLOWED_HOSTS.
+- **docker-compose POSTGRES_PASSWORD in plaintext** — `infra/compose/docker-compose.yml`
+  carries `POSTGRES_PASSWORD: changeme_dev_only` in the clear. Committed as-is in d9b0a44.
+  Rotate into a k8s Secret / env indirection with the other creds. → Phase 2.
 - **ssmrv serves stock nginx** — no tenant content was ever deployed to it, so the
   reachable site is the default nginx welcome page. Cosmetic only; isolation and routing
   are correct. Low priority.
 
 ## Build plan (phases — do in order, verify each before next)
-1. Observability — Prometheus + Grafana, per-tenant dashboards. (IN PROGRESS)
+1. Observability — Prometheus + Grafana, per-tenant dashboards. (DONE — see Recently completed)
 2. Secrets management — move plaintext creds to k8s Secrets.
 3. Scale-to-zero + cost accounting (AWS-equivalent-cost dashboard).
 4. Backups & restore — scheduled per-tenant schema dumps + one-click restore.
 5. File/media storage — writable per-tenant volume (also solves large media like videos).
 6. Isolation + CI/CD security gates — NetworkPolicy+quotas for all tenants (canary on demo2
    first), verify SAST/SCA/IaC scanning fail builds on findings.
-   Scope: ssmrv is done and proven (see Recently completed); the 6 Django-provisioned
-   tenants still have NO NetworkPolicy and NO ResourceQuota — any one can starve the node,
-   cross-tenant traffic isn't blocked. This is now rollout work, not an open question:
-   copy the proven ssmrv spec from main.tf, which already carries the Traefik exception.
+   Scope: IN PROGRESS — see "Isolation phase" below for exact state. ssmrv is done, proven
+   and Terraform-managed; demo2 has a verified NetworkPolicy but imperative-only and no
+   quota; the remaining 5 tenants (tilak, chaitanya, umbrella, bba, jb) have NEITHER — any
+   one can starve the node, cross-tenant traffic isn't blocked. This is rollout work, not
+   an open question: copy the proven ssmrv spec from main.tf, which already carries the
+   Traefik exception.
+   The CI/CD half now exists (Checkov + Trivy gates, committed 9e0b26e) but has NOT yet
+   been proven to fail a build on a real finding — that verification is still owed.
    RISK — Traefik selector stability: the NetworkPolicy Traefik exception matches label
    `app.kubernetes.io/name=traefik`, which is Helm-assigned (chart traefik-40.1.3). A Helm
    upgrade that relabels Traefik would silently 502 every tenant carrying this policy —
@@ -119,7 +139,43 @@ A capability counts only if it can be proven from a terminal. After each change,
 exact command that confirms it works (kubectl get, curl, psql \dn, etc.). A phase is done when
 verified, not when it looks done.
 
+## Isolation phase — IN PROGRESS
+Rolling NetworkPolicy + ResourceQuota to every tenant. Exact state as of 2026-07-27:
+
+| tenant     | NetworkPolicy | ResourceQuota | codified in Terraform |
+|------------|---------------|---------------|-----------------------|
+| ssmrv      | yes, proven   | yes           | yes                   |
+| demo2      | yes, proven   | **NO**        | **NO — imperative**   |
+| tilak      | no            | no            | no                    |
+| chaitanya  | no            | no            | no                    |
+| umbrella   | no            | no            | no                    |
+| bba        | no            | no            | no                    |
+| jb         | no            | no            | no                    |
+
+**demo2 (canary) — verified but NOT finished.** Its NetworkPolicy
+`demo2-deny-cross-tenant` is applied and both controls pass: external reachability
+returns 200 and cross-tenant traffic is denied. But:
+  - It was applied **imperatively with kubectl**. It is NOT in terraform/main.tf and NOT
+    in git. Nothing reproduces it — a `terraform apply` won't recreate it, and any state
+    reconcile or namespace rebuild loses it silently.
+  - demo2 still has **NO ResourceQuota**, so the netpol half is done and the
+    noisy-neighbour half is not. demo2 can still starve the node.
+
+NEXT, in order: (1) add demo2 ResourceQuota, (2) codify demo2's netpol+quota into
+Terraform and import the live netpol so state matches, (3) roll to the other 5 tenants,
+canarying one at a time and re-running both probes per tenant.
+
+Verification probes (per tenant, both must pass):
+    curl -H "Host: <t>.orcanexus.online" http://10.43.240.242/            -> expect 200
+    kubectl run probe -n tenant-<other> --image=curlimages/curl --rm -it -- \
+      curl -m 6 http://<t-svc-ip>/                                        -> expect 000
+
 ## Recently completed
+- **Phase 1 Observability — DONE.** kube-prometheus-stack running in the `monitoring` ns:
+  Prometheus, Grafana, Alertmanager, kube-state-metrics, node-exporter, operator — all
+  pods Running. Per-tenant Grafana dashboard landed in 4c32d93. metrics-server still
+  working alongside it (HPAs depend on it).
+  Verified by: `kubectl get pods -n monitoring` -> 6 pods, all Running.
 - **ssmrv is now both reachable AND isolated** — the two used to be in conflict. It gained an
   Ingress + TLS Certificate (it had Deployment + Service only, predating ingress wiring), and
   its deny-by-default NetworkPolicy gained a Traefik exception. The exception puts
