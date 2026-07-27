@@ -68,7 +68,8 @@ resource "kubernetes_resource_quota" "tenant" {
 # ---------------------------------------------------------------------------
 # 3. NETWORK POLICY — deny-by-default between tenants
 #    Tenant A cannot reach Tenant B. Ingress is allowed only from within the
-#    tenant's own namespace. This is enforced isolation, not asserted isolation.
+#    tenant's own namespace, plus the Traefik ingress controller so the tenant
+#    stays publicly reachable. This is enforced isolation, not asserted isolation.
 # ---------------------------------------------------------------------------
 resource "kubernetes_network_policy" "tenant_isolation" {
   for_each = var.tenants
@@ -89,6 +90,27 @@ resource "kubernetes_network_policy" "tenant_isolation" {
         namespace_selector {
           match_labels = {
             "nexus.io/tenant" = each.key
+          }
+        }
+      }
+    }
+
+    # Traefik terminates every {tenant}.orcanexus.online route and lives in
+    # kube-system, which carries no nexus.io/tenant label — without this the
+    # deny-by-default rule above blocks the ingress controller and the tenant
+    # serves 502 from outside. Both selectors sit in ONE from{} block so they
+    # AND together: only Traefik pods in kube-system are admitted, and
+    # cross-tenant deny stays intact.
+    ingress {
+      from {
+        namespace_selector {
+          match_labels = {
+            "kubernetes.io/metadata.name" = "kube-system"
+          }
+        }
+        pod_selector {
+          match_labels = {
+            "app.kubernetes.io/name" = "traefik"
           }
         }
       }
@@ -259,4 +281,111 @@ resource "kubernetes_horizontal_pod_autoscaler_v2" "tenant_hpa" {
       }
     }
   }
+}
+
+# ---------------------------------------------------------------------------
+# 7. CERTIFICATE — cert-manager watches this and mints the TLS secret
+#    Deliberately identical in shape and naming to what the Django provisioner
+#    creates (k8s_provisioner.py section 4.5), so a tenant looks the same
+#    whether it arrived via self-service or via a Git commit:
+#      Certificate {tenant}-tls  ->  Secret {tenant}-tls-secret
+#
+#    Only *.nexus.local is on the cert. The public {tenant}.orcanexus.online
+#    host is fronted by the Cloudflare Tunnel, which terminates TLS itself and
+#    forwards plain HTTP to Traefik — so that host needs no in-cluster cert.
+#
+#    NOTE: kubernetes_manifest is resolved against the live API at PLAN time.
+#    For a brand-new tenant whose namespace does not exist yet, `terraform plan`
+#    will fail here before `apply` ever runs. See the caveat in README/CLAUDE.md.
+# ---------------------------------------------------------------------------
+resource "kubernetes_manifest" "tenant_certificate" {
+  for_each = var.tenants
+
+  manifest = {
+    apiVersion = "cert-manager.io/v1"
+    kind       = "Certificate"
+
+    metadata = {
+      name = "${each.key}-tls"
+      # Literal, not a reference to the namespace resource: kubernetes_manifest
+      # requires every value to be known at plan time.
+      namespace = "tenant-${each.key}"
+      labels    = local.common_labels
+    }
+
+    spec = {
+      secretName = "${each.key}-tls-secret"
+      dnsNames   = ["${each.key}.nexus.local"]
+
+      issuerRef = {
+        name = "nexus-selfsigned-issuer"
+        kind = "ClusterIssuer"
+      }
+    }
+  }
+
+  depends_on = [kubernetes_namespace.tenant]
+}
+
+# ---------------------------------------------------------------------------
+# 8. INGRESS — subdomain routing into the tenant's Service
+#    Two hosts, matching the Django path exactly:
+#      {tenant}.nexus.local      — internal, TLS terminated in-cluster by Traefik
+#      {tenant}.orcanexus.online — public, TLS terminated by Cloudflare Tunnel
+# ---------------------------------------------------------------------------
+resource "kubernetes_ingress_v1" "tenant_ingress" {
+  for_each = var.tenants
+
+  metadata {
+    name      = "${each.key}-ingress"
+    namespace = kubernetes_namespace.tenant[each.key].metadata[0].name
+    labels    = merge(local.common_labels, { "nexus.io/tenant" = each.key })
+  }
+
+  spec {
+    ingress_class_name = "traefik"
+
+    tls {
+      hosts       = ["${each.key}.nexus.local"]
+      secret_name = "${each.key}-tls-secret"
+    }
+
+    rule {
+      host = "${each.key}.nexus.local"
+      http {
+        path {
+          path      = "/"
+          path_type = "Prefix"
+          backend {
+            service {
+              name = kubernetes_service.tenant_svc[each.key].metadata[0].name
+              port {
+                number = 80
+              }
+            }
+          }
+        }
+      }
+    }
+
+    rule {
+      host = "${each.key}.orcanexus.online"
+      http {
+        path {
+          path      = "/"
+          path_type = "Prefix"
+          backend {
+            service {
+              name = kubernetes_service.tenant_svc[each.key].metadata[0].name
+              port {
+                number = 80
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  depends_on = [kubernetes_manifest.tenant_certificate]
 }
