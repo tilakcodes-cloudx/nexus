@@ -1,0 +1,202 @@
+import { getToken, logout } from './auth';
+
+export const API_BASE =
+  (typeof process !== 'undefined' && process.env.NEXT_PUBLIC_API_BASE) ||
+  'http://192.168.31.100:8000';
+
+// ------------------------------------------------------------
+// Central authed fetch. Every call in this file goes through here,
+// so the JWT is attached automatically and a 401 kicks the user
+// back to login. One choke point instead of 15 copies.
+// ------------------------------------------------------------
+async function authedFetch(url, options = {}) {
+  const token = getToken();
+  const headers = { ...(options.headers || {}) };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+
+  const res = await fetch(url, { ...options, headers });
+
+  // If the token is missing/expired, bounce to login (browser only).
+  if (res.status === 401 && typeof window !== 'undefined') {
+    logout();
+  }
+  return res;
+}
+
+export async function listTenants() {
+  try {
+    const r = await authedFetch(`${API_BASE}/api/tenants/`, { cache: 'no-store' });
+    if (!r.ok) throw new Error('bad status ' + r.status);
+    return { ok: true, data: await r.json() };
+  } catch (e) { return { ok: false, error: String(e), data: null }; }
+}
+
+export async function createTenant({ name, admin_email, theme_color, subdomain, site_html, country }) {
+  try {
+    const r = await authedFetch(`${API_BASE}/api/tenants/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, admin_email, theme_color, subdomain, site_html, country: country || 'India' }),
+    });
+    const data = await r.json().catch(() => ({}));
+    return { ok: r.ok, status: r.status, data };
+  } catch (e) { return { ok: false, error: String(e), data: null }; }
+}
+
+export async function getMySite() {
+  try {
+    // Deliberately NOT authedFetch: a 401 here (e.g. super-admin with no
+    // tenant) must not nuke the session and log the user out.
+    const token = getToken();
+    const r = await fetch(`${API_BASE}/api/tenants/mine/`, {
+      cache: 'no-store',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!r.ok) return { ok: false, status: r.status, data: null };
+    return { ok: true, data: await r.json() };
+  } catch (e) { return { ok: false, error: String(e), data: null }; }
+}
+
+export async function deleteTenant(id) {
+  try {
+    const r = await authedFetch(`${API_BASE}/api/tenants/${id}/`, { method: 'DELETE' });
+    const data = await r.json().catch(() => ({}));
+    return { ok: r.ok, status: r.status, data };
+  } catch (e) { return { ok: false, error: String(e), data: null }; }
+}
+
+export async function tenantStatus(id) {
+  try {
+    const r = await authedFetch(`${API_BASE}/api/tenants/${id}/status/`, { cache: 'no-store' });
+    return { ok: r.ok, data: await r.json() };
+  } catch (e) { return { ok: false, error: String(e), data: null }; }
+}
+
+export async function infraMetrics() {
+  try {
+    const r = await authedFetch(`${API_BASE}/api/infra/metrics`, { cache: 'no-store' });
+    if (!r.ok) throw new Error('status ' + r.status);
+    return { ok: true, data: await r.json() };
+  } catch (e) { return { ok: false, error: String(e), data: null }; }
+}
+
+export async function killPod(namespace, pod) {
+  try {
+    const r = await authedFetch(`${API_BASE}/api/infra/kill-pod`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ namespace, pod }),
+    });
+    return { ok: r.ok, data: await r.json().catch(() => ({})) };
+  } catch (e) { return { ok: false, error: String(e), data: null }; }
+}
+
+export async function surgeTenant(schema, duration = 70) {
+  try {
+    const r = await authedFetch(`${API_BASE}/api/infra/surge`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ schema, duration }),
+    });
+    return { ok: r.ok, data: await r.json().catch(() => ({})) };
+  } catch (e) { return { ok: false, error: String(e), data: null }; }
+}
+
+export async function scaleTenant(schema, replicas) {
+  try {
+    const r = await authedFetch(`${API_BASE}/api/infra/scale`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ schema, replicas }),
+    });
+    return { ok: r.ok, data: await r.json().catch(() => ({})) };
+  } catch (e) { return { ok: false, error: String(e), data: null }; }
+}
+
+export async function resetScale(schema) {
+  try {
+    const r = await authedFetch(`${API_BASE}/api/infra/reset-scale`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ schema }),
+    });
+    return { ok: r.ok, data: await r.json().catch(() => ({})) };
+  } catch (e) { return { ok: false, error: String(e), data: null }; }
+}
+
+export async function securityAttack() {
+  try {
+    const r = await authedFetch(`${API_BASE}/api/security/simulate-attack`, { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+    return { ok: r.ok, data: await r.json().catch(() => ({})) };
+  } catch (e) { return { ok: false, error: String(e), data: null }; }
+}
+
+export async function containersList() {
+  try {
+    const r = await authedFetch(`${API_BASE}/api/containers/list`, { cache: 'no-store' });
+    if (!r.ok) throw new Error('status ' + r.status);
+    return { ok: true, data: await r.json() };
+  } catch (e) { return { ok: false, error: String(e), data: null }; }
+}
+
+export async function containersExec(command) {
+  try {
+    const r = await authedFetch(`${API_BASE}/api/containers/exec`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command }),
+    });
+    return { ok: r.ok, data: await r.json().catch(() => ({})) };
+  } catch (e) { return { ok: false, error: String(e), data: null }; }
+}
+
+export async function nodesList() {
+  try {
+    const r = await authedFetch(`${API_BASE}/api/infra/nodes`, { cache: 'no-store' });
+    if (!r.ok) throw new Error('status ' + r.status);
+    return { ok: true, data: await r.json() };
+  } catch (e) { return { ok: false, error: String(e), data: null }; }
+}
+
+export async function cordonNode(node, action) {
+  try {
+    const r = await authedFetch(`${API_BASE}/api/infra/cordon`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ node, action }),
+    });
+    return { ok: r.ok, data: await r.json().catch(() => ({})) };
+  } catch (e) { return { ok: false, error: String(e), data: null }; }
+}
+
+export async function drainNode(node) {
+  try {
+    const r = await authedFetch(`${API_BASE}/api/infra/drain`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ node }),
+    });
+    return { ok: r.ok, data: await r.json().catch(() => ({})) };
+  } catch (e) { return { ok: false, error: String(e), data: null }; }
+}
+
+// WebSocket: pass the JWT as a query param (browsers can't set headers on WS).
+// The consumer can read it from the query string to authenticate the socket.
+export function connectThreatFeed(onEvent, onOpen, onClose) {
+  const wsBase = API_BASE.replace(/^http/, 'ws');
+  const token = getToken();
+  const suffix = token ? `?token=${encodeURIComponent(token)}` : '';
+  try {
+    const ws = new WebSocket(`${wsBase}/ws/threat-feed/${suffix}`);
+    ws.onopen = () => onOpen && onOpen();
+    ws.onmessage = (m) => { try { onEvent && onEvent(JSON.parse(m.data)); } catch {} };
+    ws.onclose = () => onClose && onClose();
+    return ws;
+  } catch (e) { onClose && onClose(); return null; }
+}
+
+// Login helper (used by the login page).
+export async function login(username, password) {
+  try {
+    const r = await fetch(`${API_BASE}/api/auth/login/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    const data = await r.json().catch(() => ({}));
+    return { ok: r.ok, status: r.status, data };
+  } catch (e) { return { ok: false, error: String(e), data: null }; }
+}

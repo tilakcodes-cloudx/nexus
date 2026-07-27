@@ -1,0 +1,59 @@
+:root{
+  --cyan:#22E0FF; --violet:#A855F7; --green:#4ADE80; --amber:#FBBF24; --red:#F43F5E; --pink:#F472B6;
+  --hi:#FFFFFF; --dim:#8A93A6; --dim2:#4A5468;
+  --glass:rgba(255,255,255,.035); --line:rgba(120,150,200,.1); --panel:rgba(10,14,24,.55);
+}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{min-height:100%;background:#000;font-family:'Inter',sans-serif;color:var(--hi);overflow-x:hidden}
+
+/* ring canvas + veil (shared) */
+#scene{position:fixed;inset:0;z-index:0}
+.veil{position:fixed;inset:0;z-index:1;pointer-events:none;
+  background:radial-gradient(ellipse 100% 80% at 50% 30%,transparent 45%,rgba(0,0,0,.72) 100%)}
+
+/* ORCA logo (shared) */
+.orca{display:block}
+.orca .ring{fill:none;stroke:url(#cv);stroke-width:2.4}
+.orca .whale{fill:#05070E;stroke:url(#cv);stroke-width:1.6}
+.orca .patch{fill:#EAF6FF}
+.orca .circ{stroke:#22E0FF;stroke-width:1;fill:none;opacity:.55}
+.orca .node{fill:#22E0FF}
+.orca .wave{fill:none;stroke:url(#cv);stroke-width:2;opacity:.8}
+
+/* nav (shared) */
+.nav{position:fixed;top:0;left:0;right:0;z-index:10;display:flex;align-items:center;justify-content:space-between;
+  padding:15px 30px;background:linear-gradient(180deg,rgba(0,0,0,.6),transparent);backdrop-filter:blur(6px)}
+.nav .brand{display:flex;align-items:center;gap:11px}
+.nav .brand .orca{width:34px;height:34px}
+.nav .brand .t1{font-family:'JetBrains Mono';font-size:9px;letter-spacing:.2em;color:var(--dim)}
+.nav .brand .t2{font-weight:700;font-size:13px;letter-spacing:.05em;color:var(--hi)}
+.nav .navlinks{display:flex;gap:20px;font-family:'JetBrains Mono';font-size:11px}
+.nav .navlinks a{color:var(--dim);text-decoration:none;transition:color .2s}
+.nav .navlinks a:hover{color:#cfe0f0}
+.nav .navlinks a b{color:var(--dim2);margin-right:5px}
+.nav .navlinks a.on{color:var(--hi)}
+.nav .navlinks a.on b{color:var(--cyan)}
+.nav .status{display:flex;align-items:center;gap:8px;font-family:'JetBrains Mono';font-size:10px;letter-spacing:.16em;color:var(--green)}
+.nav .status .d{width:6px;height:6px;border-radius:50%;background:var(--green);box-shadow:0 0 10px var(--green);animation:pulse 2s infinite}
+@media(max-width:860px){.nav .navlinks{display:none}}
+
+/* shared page shell */
+.wrap{position:relative;z-index:5;max-width:1280px;margin:0 auto;padding:92px 24px 60px}
+.eyebrow{font-family:'JetBrains Mono';font-size:11px;letter-spacing:.28em;color:var(--dim);text-transform:uppercase;margin-bottom:12px}
+.eyebrow b{color:var(--cyan);margin-right:6px}
+h1.title{font-weight:800;font-size:clamp(28px,4.8vw,54px);letter-spacing:-.02em;line-height:1.04;
+  background:linear-gradient(110deg,#fff,#9fd8ff 60%,#c9a9ff);-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{margin-top:12px;color:var(--dim);font-size:15px;line-height:1.6;max-width:64ch}
+.lead b{color:#dfe5ef;font-weight:500}
+.lead code{font-family:'JetBrains Mono';color:#bfeaff;background:rgba(34,224,255,.08);padding:1px 6px;border-radius:4px}
+
+/* shared card */
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;backdrop-filter:blur(14px);
+  box-shadow:0 20px 60px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.04)}
+
+/* shared keyframes */
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes fadeIn{to{opacity:1}}
+@keyframes born{from{opacity:0;transform:scale(.9)}to{opacity:1;transform:scale(1)}}
+@media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}

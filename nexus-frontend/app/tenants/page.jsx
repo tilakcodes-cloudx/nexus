@@ -1,0 +1,329 @@
+'use client';
+import { useEffect, useRef, useState } from 'react';
+import Nav from '@/components/Nav';
+import LightningRing from '@/components/LightningRing';
+import { listTenants, createTenant, deleteTenant } from '@/lib/api';
+import { useRequireSuperAdmin } from '@/lib/guards';
+
+const CSS = `
+.p-ten .grid{display:grid;grid-template-columns:380px 1fr;gap:20px;margin-top:34px}
+@media(max-width:900px){.p-ten .grid{grid-template-columns:1fr}}
+.p-ten .form{padding:24px}
+.p-ten .field{margin-bottom:16px}
+.p-ten .field label{display:block;font-family:'JetBrains Mono';font-size:10px;letter-spacing:.14em;color:var(--dim);text-transform:uppercase;margin-bottom:8px}
+.p-ten .field input,.p-ten .field textarea{width:100%;background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:9px;padding:12px 13px;color:var(--hi);font-family:'Inter';font-size:14px;outline:none;transition:.25s;resize:vertical}
+.p-ten .field textarea{font-family:'JetBrains Mono';font-size:12px;line-height:1.5;min-height:78px}
+.p-ten .field input:focus,.p-ten .field textarea:focus{border-color:rgba(34,224,255,.5);box-shadow:0 0 0 3px rgba(34,224,255,.1)}
+.p-ten .field .mono{font-family:'JetBrains Mono';color:#bfeaff}
+.p-ten .swatchrow{display:flex;align-items:center;gap:10px}
+.p-ten .swatch{width:44px;height:38px;border-radius:8px;border:1px solid var(--line);flex:none}
+.p-ten .logopick{display:flex;gap:7px;flex-wrap:wrap}
+.p-ten .logopick .e{width:38px;height:38px;border-radius:9px;border:1px solid var(--line);background:rgba(0,0,0,.3);display:grid;place-items:center;font-size:18px;cursor:pointer;transition:.2s}
+.p-ten .logopick .e.sel{border-color:var(--cyan);box-shadow:0 0 12px rgba(34,224,255,.4)}
+.p-ten .deploy{width:100%;margin-top:8px;font-family:'Inter';font-weight:700;font-size:14px;color:#06121C;background:linear-gradient(100deg,#22E0FF,#A855F7);border:none;border-radius:11px;padding:15px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:10px;transition:.25s;box-shadow:0 10px 30px rgba(120,220,255,.24)}
+.p-ten .deploy:hover:not(:disabled){transform:translateY(-2px);box-shadow:0 16px 42px rgba(168,85,247,.34)}
+.p-ten .deploy:disabled{opacity:.6;cursor:not-allowed}
+.p-ten .term{display:flex;flex-direction:column;min-height:420px;overflow:hidden}
+.p-ten .term-bar{display:flex;align-items:center;gap:10px;padding:12px 15px;border-bottom:1px solid var(--line);background:rgba(0,0,0,.3)}
+.p-ten .dots{display:flex;gap:6px}.p-ten .dots i{width:11px;height:11px;border-radius:50%;display:block}
+.p-ten .dots i:nth-child(1){background:#FF5F57}.p-ten .dots i:nth-child(2){background:#FEBC2E}.p-ten .dots i:nth-child(3){background:#28C840}
+.p-ten .term-title{font-family:'JetBrains Mono';font-size:11px;color:var(--dim)}
+.p-ten .term-body{display:grid;grid-template-columns:1fr 1fr;flex:1}@media(max-width:620px){.p-ten .term-body{grid-template-columns:1fr}}
+.p-ten .steps{padding:18px;border-right:1px solid var(--line)}
+.p-ten .step{display:flex;align-items:center;gap:10px;font-family:'JetBrains Mono';font-size:11.5px;color:var(--dim2);padding:5px 0;transition:color .3s}
+.p-ten .step .ic{width:15px;height:15px;border-radius:50%;border:1.5px solid var(--dim2);flex:none;display:grid;place-items:center;font-size:8px;transition:.3s}
+.p-ten .step.run{color:#cfe8ff}.p-ten .step.run .ic{border-color:var(--cyan);box-shadow:0 0 12px rgba(34,224,255,.5)}
+.p-ten .step.done{color:#dfe5ef}.p-ten .step.done .ic{border-color:var(--green);background:var(--green);color:#04120A}
+.p-ten .spinner{width:10px;height:10px;border:1.5px solid rgba(34,224,255,.3);border-top-color:var(--cyan);border-radius:50%;animation:spin .7s linear infinite}
+.p-ten .console{padding:18px;font-family:'JetBrains Mono';font-size:11px;line-height:1.75;color:#9fb2c9;overflow:auto}
+.p-ten .console .l{animation:fadeIn .3s}.p-ten .console .g{color:var(--green)}.p-ten .console .c{color:var(--cyan)}.p-ten .console .v{color:var(--violet)}.p-ten .console .d{color:var(--dim2)}
+.p-ten .regHead{display:flex;align-items:center;justify-content:space-between;margin:44px 0 18px}
+.p-ten .regHead .t{font-family:'JetBrains Mono';font-size:11px;letter-spacing:.24em;color:var(--dim);text-transform:uppercase}.p-ten .regHead .t b{color:var(--cyan)}
+.p-ten .regHead .count{font-family:'JetBrains Mono';font-size:11px;color:var(--dim)}
+.p-ten .tenants{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px}
+.p-ten .tcard{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;backdrop-filter:blur(14px);position:relative;overflow:hidden;transition:transform .3s,border-color .3s;cursor:pointer}
+.p-ten .tcard:hover{transform:translateY(-4px);border-color:rgba(34,224,255,.35)}
+.p-ten .tcard .top{display:flex;align-items:center;gap:12px;margin-bottom:14px}
+.p-ten .tcard .logo{width:42px;height:42px;border-radius:11px;display:grid;place-items:center;font-size:21px;flex:none;border:1px solid rgba(255,255,255,.12)}
+.p-ten .tcard .nm{font-weight:700;font-size:15px}.p-ten .tcard .sub{font-family:'JetBrains Mono';font-size:10.5px;color:var(--dim);margin-top:2px}
+.p-ten .tcard .meta{display:flex;gap:14px;font-family:'JetBrains Mono';font-size:10px;color:var(--dim);margin-bottom:14px}
+.p-ten .tcard .meta b{color:#cfe8ff;font-weight:500}
+.p-ten .tcard .st{display:inline-flex;align-items:center;gap:6px;font-family:'JetBrains Mono';font-size:9.5px;letter-spacing:.1em;color:var(--green);text-transform:uppercase}
+.p-ten .tcard .st i{width:6px;height:6px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green)}
+.p-ten .tcard.dying{border-color:rgba(255,90,110,.7);animation:dieShake .5s ease infinite;opacity:.75}
+@keyframes dieShake{0%,100%{transform:translateX(0)}25%{transform:translateX(-3px)}75%{transform:translateX(3px)}}
+.p-ten .cardacts{display:flex;gap:8px;align-items:center;margin-top:12px}
+.p-ten .cardacts .go{font-family:'JetBrains Mono';font-size:10.5px;color:var(--cyan);text-decoration:none;border:1px solid rgba(34,224,255,.3);border-radius:8px;padding:6px 11px;transition:.2s}
+.p-ten .cardacts .go:hover{background:rgba(34,224,255,.12)}
+.p-ten .cardacts .del{font-family:'JetBrains Mono';font-size:10.5px;color:#ff6b7f;background:transparent;border:1px solid rgba(255,107,127,.3);border-radius:8px;padding:6px 11px;cursor:pointer;transition:.2s}
+.p-ten .cardacts .del:hover{background:rgba(255,107,127,.14);border-color:#ff6b7f}
+.p-ten .killbox{background:#0b0e18;border:1px solid rgba(255,107,127,.35);border-radius:16px;padding:26px;max-width:470px;width:92%;box-shadow:0 30px 90px rgba(0,0,0,.7)}
+.p-ten .killbox .kt{font-family:'Inter';font-weight:700;font-size:19px;color:#fff;margin-bottom:12px}
+.p-ten .killbox .kt.red{color:#ff6b7f}
+.p-ten .killbox .kp{font-size:13.5px;line-height:1.6;color:#c9d3e0;margin-bottom:12px}
+.p-ten .killbox .kp.dim{color:#8a94a6;font-size:12px}
+.p-ten .killbox .kin{width:100%;background:rgba(0,0,0,.4);border:1px solid var(--line);border-radius:9px;padding:11px 13px;color:#fff;font-family:'JetBrains Mono';font-size:13px;outline:none;margin-bottom:16px}
+.p-ten .killbox .kin:focus{border-color:#ff6b7f}
+.p-ten .killbox .krow{display:flex;gap:10px;justify-content:flex-end}
+.p-ten .killbox .kcancel{background:rgba(255,255,255,.06);border:1px solid var(--line);color:#c9d3e0;border-radius:9px;padding:10px 16px;cursor:pointer;font-family:'JetBrains Mono';font-size:11px}
+.p-ten .killbox .kgo{background:linear-gradient(100deg,#ff6b7f,#c026d3);border:none;color:#fff;border-radius:9px;padding:10px 18px;cursor:pointer;font-family:'JetBrains Mono';font-size:11px;font-weight:700}
+.p-ten .killbox .kgo:disabled{opacity:.35;cursor:not-allowed}
+.p-ten .ksteps{display:flex;flex-direction:column;gap:10px;margin:6px 0 4px}
+.p-ten .kstep{display:flex;align-items:center;gap:10px;font-family:'JetBrains Mono';font-size:12.5px;color:#5d6b80;transition:.3s}
+.p-ten .kstep em{font-style:normal;color:#5d6b80;font-size:11px;margin-left:auto}
+.p-ten .kstep.run{color:#ff9aa8}.p-ten .kstep.run .kic{animation:pulseK .8s infinite}
+.p-ten .kstep.done{color:#4ade80}
+.p-ten .kstep.fail{color:#ff6b7f}
+@keyframes pulseK{0%,100%{opacity:.35}50%{opacity:1}}
+.p-ten .kerr{margin-top:14px;background:rgba(255,107,127,.1);border:1px solid rgba(255,107,127,.35);border-radius:9px;padding:11px 13px;color:#ff9aa8;font-family:'JetBrains Mono';font-size:11.5px;margin-bottom:12px}
+.p-ten .tcard .visit{position:absolute;right:14px;bottom:14px;font-family:'JetBrains Mono';font-size:11px;color:var(--cyan);opacity:0;transition:opacity .3s}
+.p-ten .tcard:hover .visit{opacity:1}
+.p-ten .banner{margin-top:14px;font-family:'JetBrains Mono';font-size:11px;padding:9px 13px;border-radius:8px;border:1px solid;display:inline-block}
+.p-ten .banner.live{color:#4ADE80;border-color:rgba(74,222,128,.3);background:rgba(74,222,128,.05)}
+.p-ten .banner.demo{color:#FBBF24;border-color:rgba(251,191,36,.3);background:rgba(251,191,36,.05)}
+.modalx{position:fixed;inset:0;z-index:30;background:rgba(0,0,0,.8);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:24px}
+.modalx .frame{width:min(920px,100%);height:min(560px,86vh);background:#0a0e18;border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 30px 80px rgba(0,0,0,.6)}
+.modalx .bar{display:flex;align-items:center;gap:10px;padding:11px 15px;border-bottom:1px solid var(--line);background:rgba(0,0,0,.4)}
+.modalx .bar .url{flex:1;font-family:'JetBrains Mono';font-size:11px;color:#bfeaff;background:rgba(0,0,0,.4);padding:6px 12px;border-radius:6px}
+.modalx .bar .x{cursor:pointer;color:var(--dim);font-size:18px}
+.modalx iframe{flex:1;border:none;background:#fff;width:100%}
+`;
+
+const PHASES = [
+  { t: 'Provisioning Infrastructure', log: ['<span class="c">➜</span> POST /api/tenants/'] },
+  { t: 'Creating Tenant', log: ['<span class="v">CREATE SCHEMA</span> {sub} <span class="g">OK</span>'] },
+  { t: 'Creating Database', log: ['migrations · 17 applied <span class="g">OK</span>'] },
+  { t: 'Generating Docker Containers', log: ['image nexus/tenant:latest <span class="g">OK</span>'] },
+  { t: 'Configuring Reverse Proxy', log: ['ingress {sub}.orcanexus.online'] },
+  { t: 'Creating Kubernetes Deployment', log: ['<span class="c">kubectl</span> ns <span class="v">tenant-{sub}</span> <span class="g">OK</span>'] },
+  { t: 'Starting Pods', log: ['pod {sub}-app-x1 <span class="c">Running</span>', 'pod {sub}-app-x2 <span class="c">Running</span>'] },
+  { t: 'Applying Security Policies', log: ['NetworkPolicy deny-by-default <span class="g">OK</span>'] },
+  { t: 'Generating Subdomain', log: ['cert-manager · TLS <span class="g">READY</span>'] },
+  { t: 'Deployment Complete', log: ['<span class="g">✓ TENANT LIVE</span>'] },
+];
+
+const SEED = [
+  { n: 'Acme Corp', s: 'acme.nexus.local', e: '🏢', c: '#22E0FF', pods: 2, html: '<h1 style="font-family:sans-serif">Acme Corporation</h1><p>Industrial excellence since 1888.</p>' },
+  { n: 'Globex', s: 'globex.nexus.local', e: '🌐', c: '#34D399', pods: 2, html: '<h1 style="font-family:sans-serif;color:green">Globex Worldwide</h1>' },
+  { n: 'Initech', s: 'initech.nexus.local', e: '⚙️', c: '#00ffcc', pods: 2, html: '<h1 style="font-family:sans-serif">Initech · TPS Reports</h1>' },
+  { n: 'Stark Industries', s: 'stark.nexus.local', e: '⚡', c: '#ffcc00', pods: 2, html: '<body style="background:#111;color:#ffcc00;font-family:sans-serif;text-align:center;padding:40px"><h1>STARK INDUSTRIES</h1><p>The future, engineered.</p></body>' },
+  { n: 'Wayne Enterprises', s: 'wayne.nexus.local', e: '🦇', c: '#1a1a2e', pods: 2, html: '<body style="background:#000;color:#eee;font-family:sans-serif;text-align:center;padding:40px"><h1>WAYNE ENTERPRISES</h1></body>' },
+];
+const EMOJI = ['🏢', '🛡️', '🚀', '⚙️', '🧬', '🔒', '🌐', '⚡'];
+
+export default function TenantsPage() {
+  useRequireSuperAdmin();
+  const [name, setName] = useState('Umbrella Corp');
+  const [email, setEmail] = useState('admin@umbrella.com');
+  const [color, setColor] = useState('#F43F5E');
+  const [logo, setLogo] = useState('🛡️');
+  const [html, setHtml] = useState('<h1>Welcome to Umbrella Corp</h1><p>Our isolated tenant, live on NEXUS.</p>');
+  const [tenants, setTenants] = useState(SEED);
+  const [running, setRunning] = useState(false);
+  const [modal, setModal] = useState(null);
+  const [backend, setBackend] = useState('checking'); // live | demo
+  const [confirm, setConfirm] = useState(null);   // tenant pending deletion
+  const [typed, setTyped] = useState('');
+  const [killing, setKilling] = useState(null);   // tenant being destroyed
+  const [killSteps, setKillSteps] = useState([]); // real steps from backend
+  const [killErr, setKillErr] = useState(null);
+  const consoleRef = useRef(null);
+  const KILL_STEPS = [
+    { key: 'kubernetes', label: 'Destroying Kubernetes namespace' },
+    { key: 'domains',    label: 'Removing domain records' },
+    { key: 'users',      label: 'Deleting tenant users' },
+    { key: 'schema',     label: 'Dropping Postgres schema' },
+  ];
+
+  const doDelete = async () => {
+    const t = confirm;
+    if (!t || typed.trim() !== t.n) return;
+    setConfirm(null);
+    setKilling(t);
+    setKillErr(null);
+    setKillSteps(KILL_STEPS.map((k) => ({ ...k, state: 'pending' })));
+
+    // light each stage as "destroying" while the real request runs
+    for (let i = 0; i < KILL_STEPS.length; i++) {
+      setKillSteps((prev) => prev.map((x, j) => (j === i ? { ...x, state: 'run' } : x)));
+      await new Promise((r) => setTimeout(r, 260));
+    }
+
+    const res = await deleteTenant(t.id);
+    const real = (res.data && res.data.steps) || [];
+
+    // reconcile the animation with what ACTUALLY happened
+    setKillSteps(KILL_STEPS.map((k) => {
+      const hit = real.find((r) => r.step === k.key);
+      if (!hit) return { ...k, state: res.ok ? 'done' : 'fail', detail: '' };
+      return { ...k, state: hit.ok ? 'done' : 'fail', detail: hit.detail || '' };
+    }));
+
+    if (res.ok && res.data && res.data.ok) {
+      await new Promise((r) => setTimeout(r, 900));
+      setTenants((prev) => prev.filter((x) => x.id !== t.id));
+      setKilling(null);
+      setKillSteps([]);
+    } else {
+      setKillErr((res.data && res.data.detail) || `Teardown failed (status ${res.status || 'network'})`);
+    }
+  };
+
+  const sub = (name.toLowerCase().trim().split(/\s+/)[0].replace(/[^a-z0-9]/g, '') || 'tenant') + '.orcanexus.online';
+
+  useEffect(() => {
+    (async () => {
+      const res = await listTenants();
+      if (res.ok && Array.isArray(res.data)) {
+        setBackend('live');
+        if (res.data.length) {
+          setTenants(res.data.map((t) => ({
+            id: t.id, schema: t.schema_name,
+            n: t.name, s: (t.subdomain || t.schema_name || 'tenant') + '.orcanexus.online',
+            e: '🏢', c: t.theme_color || '#22E0FF', pods: t.pods || 2, html: t.site_html || `<h1>${t.name}</h1>`,
+          })));
+        }
+      } else {
+        setBackend('demo');
+      }
+    })();
+  }, []);
+
+  const setStep = (i, cls) => { const el = document.getElementById('st' + i); if (el) el.className = 'step' + (cls ? ' ' + cls : ''); const ic = el?.querySelector('.ic'); if (ic) ic.innerHTML = cls === 'run' ? '<span class="spinner"></span>' : cls === 'done' ? '✓' : (i + 1); };
+  const logLine = (raw) => { const c = consoleRef.current; if (!c) return; if (c.firstChild?.classList?.contains('placeholder')) c.innerHTML = ''; const d = document.createElement('div'); d.className = 'l'; d.innerHTML = raw; c.appendChild(d); c.scrollTop = c.scrollHeight; };
+
+  const deploy = async () => {
+    if (running) return;
+    setRunning(true);
+    if (consoleRef.current) consoleRef.current.innerHTML = '';
+    PHASES.forEach((_, i) => setStep(i, ''));
+    const shortSub = sub.split('.')[0];
+
+    // fire the real backend call in parallel (non-blocking for the animation)
+    const apiPromise = createTenant({ name, admin_email: email, theme_color: color, subdomain: shortSub, site_html: html });
+
+    let i = 0;
+    const next = () => {
+      if (i >= PHASES.length) {
+        finish();
+        return;
+      }
+      setStep(i, 'run');
+      PHASES[i].log.forEach((line, k) => setTimeout(() => logLine(line.replaceAll('{sub}', shortSub)), 160 + k * 150));
+      setTimeout(() => { setStep(i, 'done'); i++; next(); }, 400 + PHASES[i].log.length * 160);
+    };
+    const finish = async () => {
+      const api = await apiPromise;
+      const newTenant = { n: name, s: sub, e: logo, c: color, pods: 2, html };
+      setTenants((prev) => [newTenant, ...prev]);
+      if (api.ok) { setBackend('live'); logLine('<span class="g">✓ backend confirmed</span> · tenant persisted'); }
+      else { logLine('<span class="d">(demo mode — backend not reached, tenant added locally)</span>'); }
+      setRunning(false);
+    };
+    next();
+  };
+
+  return (
+    <div className="p-ten">
+      <style dangerouslySetInnerHTML={{ __html: CSS }} />
+      <LightningRing opacity={0.42} rings={40} seg={190} />
+      <div className="veil" />
+      <Nav active="Tenants" />
+
+      <div className="wrap">
+        <div className="eyebrow"><b>02 /</b>MULTI-TENANT REGISTRY</div>
+        <h1 className="title">Build your company.</h1>
+        <p className="lead">Every tenant is a fully isolated company on the same cluster — its own schema, pods, subdomain, branding, and its own website. You are the super-admin; each tenant brings their own page.</p>
+        <div className={`banner ${backend === 'live' ? 'live' : 'demo'}`}>
+          {backend === 'checking' ? '· checking backend…' : backend === 'live' ? '● backend connected · live provisioning' : '● demo mode · backend not reachable (set NEXT_PUBLIC_API_BASE)'}
+        </div>
+
+        <div className="grid">
+          <div className="card form">
+            <div className="field"><label>Company name</label><input value={name} onChange={(e) => setName(e.target.value)} /></div>
+            <div className="field"><label>Admin email</label><input value={email} onChange={(e) => setEmail(e.target.value)} /></div>
+            <div className="field"><label>Theme color</label>
+              <div className="swatchrow"><div className="swatch" style={{ background: color }} /><input className="mono" value={color} onChange={(e) => setColor(e.target.value)} style={{ flex: 1 }} /></div>
+            </div>
+            <div className="field"><label>Logo</label>
+              <div className="logopick">{EMOJI.map((e) => <div key={e} className={'e' + (e === logo ? ' sel' : '')} onClick={() => setLogo(e)}>{e}</div>)}</div>
+            </div>
+            <div className="field"><label>Tenant website (index.html)</label><textarea value={html} onChange={(e) => setHtml(e.target.value)} /></div>
+            <div className="field"><label>Subdomain</label><input className="mono" value={sub} readOnly /></div>
+            <button className="deploy" disabled={running} onClick={deploy}>{running ? '▸ DEPLOYING…' : '▸ DEPLOY TENANT'}</button>
+          </div>
+
+          <div className="card term">
+            <div className="term-bar"><div className="dots"><i /><i /><i /></div><div className="term-title">DEPLOYMENT LOG // /var/log/nexus-orchestrator</div></div>
+            <div className="term-body">
+              <div className="steps">{PHASES.map((p, i) => <div className="step" id={'st' + i} key={i}><span className="ic">{i + 1}</span><span>{p.t}</span></div>)}</div>
+              <div className="console" ref={consoleRef}><div className="l d placeholder">Awaiting deployment trigger…</div></div>
+            </div>
+          </div>
+        </div>
+
+        <div className="regHead"><div className="t"><b>ISOLATED</b> · NOT IDENTICAL</div><div className="count">{tenants.length} tenants live</div></div>
+        <div className="tenants">
+          {tenants.map((t, i) => (
+            <div className={'tcard' + (killing && killing.id === t.id ? ' dying' : '')} key={t.id || i}>
+              <div className="top" onClick={() => setModal(t)} style={{ cursor: 'pointer' }}>
+                <div className="logo" style={{ background: t.c + '22', color: t.c }}>{t.e}</div>
+                <div><div className="nm">{t.n}</div><div className="sub">{t.s}</div></div></div>
+              <div className="meta"><span>PODS <b>{t.pods}</b></span><span>SCHEMA <b>isolated</b></span><span>TLS <b>on</b></span></div>
+              <div className="st"><i />Running</div>
+              <div className="cardacts">
+                <a className="go" href={'https://' + t.s} target="_blank" rel="noreferrer">Visit ↗</a>
+                {t.id ? <button className="del" onClick={() => { setConfirm(t); setTyped(''); }}>Delete</button> : null}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {confirm && (
+        <div className="modalx" onClick={(e) => { if (e.target.classList.contains('modalx')) setConfirm(null); }}>
+          <div className="killbox">
+            <div className="kt">Destroy tenant</div>
+            <p className="kp">This permanently deletes <b>{confirm.n}</b> — its Kubernetes namespace, pods,
+               ingress, domains, users and Postgres schema. This cannot be undone.</p>
+            <p className="kp dim">Type <b>{confirm.n}</b> to confirm:</p>
+            <input className="kin" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={confirm.n} autoFocus />
+            <div className="krow">
+              <button className="kcancel" onClick={() => setConfirm(null)}>Cancel</button>
+              <button className="kgo" disabled={typed.trim() !== confirm.n} onClick={doDelete}>Destroy</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {killing && (
+        <div className="modalx">
+          <div className="killbox">
+            <div className="kt red">Tearing down {killing.n}</div>
+            <div className="ksteps">
+              {killSteps.map((k) => (
+                <div className={'kstep ' + k.state} key={k.key}>
+                  <span className="kic">{k.state === 'done' ? '✓' : k.state === 'fail' ? '✕' : k.state === 'run' ? '●' : '○'}</span>
+                  <span>{k.label}</span>
+                  {k.detail ? <em>{k.detail}</em> : null}
+                </div>
+              ))}
+            </div>
+            {killErr && <div className="kerr">{killErr}</div>}
+            {killErr && <button className="kcancel" onClick={() => { setKilling(null); setKillErr(null); }}>Close</button>}
+          </div>
+        </div>
+      )}
+
+      {modal && (
+        <div className="modalx" onClick={(e) => { if (e.target.classList.contains('modalx')) setModal(null); }}>
+          <div className="frame">
+            <div className="bar"><div className="dots"><i style={{ background: '#FF5F57' }} /><i style={{ background: '#FEBC2E' }} /><i style={{ background: '#28C840' }} /></div>
+              <div className="url">https://{modal.s}</div><div className="x" onClick={() => setModal(null)}>✕</div></div>
+            <iframe src={'https://' + modal.s} title={modal.n} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
