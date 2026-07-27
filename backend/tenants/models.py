@@ -13,6 +13,7 @@ class Tenant(TenantMixin):
     theme_color = models.CharField(max_length=20, default="#00ffff")
     country = models.CharField(max_length=100, blank=True)
     status = models.CharField(max_length=50, default="provisioning")
+    site_html = models.TextField(blank=True, default="")
     created_on = models.DateField(auto_now_add=True)
 
     auto_create_schema = True  # this is the line that makes provisioning "real"

@@ -2,6 +2,7 @@ services:
   postgres:
     image: postgres:16
     container_name: nexus_postgres
+    restart: unless-stopped
     environment:
       POSTGRES_USER: nexus_admin
       POSTGRES_PASSWORD: changeme_dev_only
@@ -19,6 +20,7 @@ services:
   redis:
     image: redis:7-alpine
     container_name: nexus_redis
+    restart: unless-stopped
     ports:
       - "6379:6379"
 
@@ -27,6 +29,7 @@ services:
       context: ../../backend
       dockerfile: Dockerfile
     container_name: nexus_backend
+    restart: unless-stopped
     env_file:
       - ../../backend/.env
     environment:

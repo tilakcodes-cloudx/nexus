@@ -1,8 +1,10 @@
+from django.http import JsonResponse
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from .models import Tenant
 from .serializers import TenantSerializer
+from .k8s_provisioner import deprovision_tenant_namespace
 from rest_framework.decorators import api_view
 from rest_framework.response import Response as DRFResponse
 import random
@@ -25,6 +27,57 @@ class TenantViewSet(viewsets.ModelViewSet):
             TenantSerializer(tenant).data,
             status=status.HTTP_201_CREATED
         )
+
+    def destroy(self, request, *args, **kwargs):
+        """
+        DELETE /api/tenants/{id}/
+        Full teardown: k8s namespace -> domains -> tenant users -> tenant row
+        (dropping the Postgres schema). Returns per-step results so the UI can
+        show what actually happened instead of assuming success.
+        """
+        tenant = self.get_object()
+        schema = tenant.schema_name
+        steps = []
+
+        ok, msg = deprovision_tenant_namespace(schema)
+        steps.append({'step': 'kubernetes', 'ok': ok, 'detail': msg})
+
+        try:
+            n = tenant.domains.count()
+            tenant.domains.all().delete()
+            steps.append({'step': 'domains', 'ok': True, 'detail': f'{n} removed'})
+        except Exception as e:
+            steps.append({'step': 'domains', 'ok': False, 'detail': str(e)})
+
+        try:
+            from accounts.models import TenantUser
+            n, _ = TenantUser.objects.filter(tenant=tenant).delete()
+            steps.append({'step': 'users', 'ok': True, 'detail': f'{n} removed'})
+        except Exception as e:
+            steps.append({'step': 'users', 'ok': False, 'detail': str(e)})
+
+        try:
+            tenant.delete(force_drop=True)  # drops the Postgres schema too
+            steps.append({'step': 'schema', 'ok': True, 'detail': f'schema {schema} dropped'})
+        except Exception as e:
+            steps.append({'step': 'schema', 'ok': False, 'detail': str(e)})
+            return JsonResponse({'ok': False, 'schema_name': schema, 'steps': steps}, status=500)
+
+        return JsonResponse({'ok': all(s['ok'] for s in steps),
+                             'schema_name': schema, 'steps': steps})
+
+    @action(detail=False, methods=['get'])
+    def mine(self, request):
+        """GET /api/tenants/mine/ -> the logged-in tenant's own saved site."""
+        tenant = getattr(request.user, 'tenant', None)
+        if not tenant:
+            return Response({'detail': 'no tenant for this user'}, status=404)
+        return Response({
+            'schema_name': tenant.schema_name,
+            'name': tenant.name,
+            'site_html': tenant.site_html or '',
+            'theme_color': tenant.theme_color or '#22E0FF',
+        })
 
     @action(detail=True, methods=['get'])
     def status(self, request, pk=None):
