@@ -69,13 +69,6 @@ For now: keep both, patch to parity when needed. Any manual kubectl delete can r
 Terraform state — reconcile when it happens.
 
 ## Known issues — scheduled work (do NOT fix mid-sprint; slotted into phases)
-- **NetworkPolicy gap:** Only ssmrv has deny-by-default (`ssmrv-deny-cross-tenant`, Terraform-
-  managed, proven running). The 6 Django-provisioned tenants have NO NetworkPolicy and NO
-  ResourceQuota — any one can starve the node, cross-tenant traffic isn't blocked. README
-  claims full isolation; currently asserted, not enforced. → Isolation phase. Reuse the proven
-  ssmrv policy spec from main.tf.
-- **ssmrv unreachable:** Has Deployment + Service but no Ingress/TLS cert (oldest tenant,
-  predates ingress wiring). ssmrv.orcanexus.online doesn't load. → fix in isolation phase.
 - **Secrets in plaintext:** DB creds in env/config. → Phase 2.
 - **Django SECRET_KEY was committed to git history** (private repo); moved to env var,
   rotation pending in Secrets phase — rotation will invalidate all sessions/JWTs.
@@ -96,6 +89,9 @@ Terraform state — reconcile when it happens.
   reported HTTP 000, which read as "service down" while the service was healthy. Now
   captures responses in-memory, no temp files. Reusable in the Secrets phase to prove a
   key rotation did (or did not) invalidate sessions. Low priority.
+- **ssmrv serves stock nginx** — no tenant content was ever deployed to it, so the
+  reachable site is the default nginx welcome page. Cosmetic only; isolation and routing
+  are correct. Low priority.
 
 ## Build plan (phases — do in order, verify each before next)
 1. Observability — Prometheus + Grafana, per-tenant dashboards. (IN PROGRESS)
@@ -104,7 +100,17 @@ Terraform state — reconcile when it happens.
 4. Backups & restore — scheduled per-tenant schema dumps + one-click restore.
 5. File/media storage — writable per-tenant volume (also solves large media like videos).
 6. Isolation + CI/CD security gates — NetworkPolicy+quotas for all tenants (canary on demo2
-   first), verify SAST/SCA/IaC scanning fail builds on findings. Fixes the isolation gaps above.
+   first), verify SAST/SCA/IaC scanning fail builds on findings.
+   Scope: ssmrv is done and proven (see Recently completed); the 6 Django-provisioned
+   tenants still have NO NetworkPolicy and NO ResourceQuota — any one can starve the node,
+   cross-tenant traffic isn't blocked. This is now rollout work, not an open question:
+   copy the proven ssmrv spec from main.tf, which already carries the Traefik exception.
+   RISK — Traefik selector stability: the NetworkPolicy Traefik exception matches label
+   `app.kubernetes.io/name=traefik`, which is Helm-assigned (chart traefik-40.1.3). A Helm
+   upgrade that relabels Traefik would silently 502 every tenant carrying this policy —
+   silently, because the policy stays valid and the pods stay healthy; only the match
+   stops matching. Consider a more stable selector during the Phase 6 rollout, and re-run
+   the reachability probe after any Traefik chart upgrade.
 7. Front-end polish to production/premium tier.
 (Deferred, own phase: converge dual provisioning path onto Terraform.)
 
@@ -114,5 +120,16 @@ exact command that confirms it works (kubectl get, curl, psql \dn, etc.). A phas
 verified, not when it looks done.
 
 ## Recently completed
+- **ssmrv is now both reachable AND isolated** — the two used to be in conflict. It gained an
+  Ingress + TLS Certificate (it had Deployment + Service only, predating ingress wiring), and
+  its deny-by-default NetworkPolicy gained a Traefik exception. The exception puts
+  `namespace_selector` (kube-system) and `pod_selector` (app.kubernetes.io/name=traefik) in
+  ONE `from{}` block so they AND together — only Traefik is admitted, cross-tenant deny stays
+  intact. Two `from{}` entries would OR and open all of kube-system. Committed in 4d5b08c;
+  git now matches the live cluster for these resources.
+  Verified by probe:
+    curl -H "Host: ssmrv.orcanexus.online" http://10.43.240.242/          -> HTTP 200
+    kubectl run probe -n tenant-demo2 --image=curlimages/curl -- \
+      curl -m 6 http://<ssmrv-svc-ip>/                                    -> HTTP 000 (denied)
 - Terraform state reconciled: removed 6 phantom `stark` resources; state now matches cluster
   (only ssmrv's 6 resources Terraform-managed). Backups: nexus.tfstate.bak-*, terraform.tfvars.bak.
