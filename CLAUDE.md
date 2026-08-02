@@ -251,9 +251,19 @@ testing 10.43.209.107, jb 10.43.83.75, ssmrv 10.43.8.103, demo2 10.43.65.54.
   Note the honest consequence: during a surge the namespace holds 12 of its 15 pod slots,
   so the HPA can only scale 2 -> 5 while load is running. That is the quota working, not
   a bug.
-  Verified by:
-    kubectl apply --dry-run=server -f <surge pod spec>  -> created (server dry run)
-    (bare pod with no resources in the same ns -> Forbidden: must specify limits.cpu ...)
+  Verified by a real surge against tenant-testing after restarting the backend:
+    curl -X POST localhost:8000/api/infra/surge -d '{"schema":"testing","duration":40}'
+      -> {"ok":true,...,"pods":10}          (all 10 load pods admitted)
+    kubectl get resourcequota testing-quota -n tenant-testing
+      -> under load: pods 12/15, requests.cpu 200m/500m, limits.cpu 1400m/2
+    kubectl get events -n tenant-testing --field-selector reason=FailedCreate
+      -> empty (nothing rejected)
+    kubectl get hpa testing-hpa -n tenant-testing
+      -> cpu 57%/50%, SuccessfulRescale "New size: 3" — real load, real scale-up
+    Job self-cleaned via ttlSecondsAfterFinished; site stayed 200 throughout and the
+    cross-tenant probe still returned 000 afterwards.
+  The ok:false branch (Job created, zero pods admitted) is written but has not been
+  exercised — forcing it needs the namespace filled to its 15-pod ceiling first.
 - **Phase 1 Observability — DONE.** kube-prometheus-stack running in the `monitoring` ns:
   Prometheus, Grafana, Alertmanager, kube-state-metrics, node-exporter, operator — all
   pods Running. Per-tenant Grafana dashboard landed in 4c32d93. metrics-server still
