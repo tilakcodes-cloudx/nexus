@@ -1,4 +1,5 @@
 import json
+import time
 import subprocess, shutil
 KUBECTL_BIN = shutil.which('kubectl') or '/usr/local/bin/kubectl'
 from rest_framework.decorators import api_view, permission_classes
@@ -191,6 +192,16 @@ def surge(request):
             "backoffLimit": 0, "parallelism": 10, "ttlSecondsAfterFinished": 30,
             "template": {"spec": {"restartPolicy": "Never", "containers": [{
                 "name": "load", "image": "busybox:1.36",
+                # Every tenant namespace now carries a ResourceQuota (Phase 6
+                # isolation). A quota that sets requests.* rejects any pod that
+                # declares none — and it rejects the POD, not the Job, so the
+                # apply below would still succeed and this endpoint would report
+                # a surge that never generated a single request. Sized so all
+                # `parallelism` pods fit alongside the tenant's app pods.
+                "resources": {
+                    "requests": {"cpu": "10m", "memory": "16Mi"},
+                    "limits": {"cpu": "100m", "memory": "32Mi"},
+                },
                 "command": ["/bin/sh", "-c",
                             f"end=$(( $(date +%s) + {duration} )); "
                             f"while [ $(date +%s) -lt $end ]; do "
@@ -200,10 +211,39 @@ def surge(request):
     }
     r = subprocess.run([KUBECTL_BIN, 'apply', '-f', '-'],
                        input=json.dumps(manifest), capture_output=True, text=True, timeout=15)
-    if r.returncode == 0:
-        return Response({'ok': True, 'job': job_name, 'namespace': ns,
-                         'message': f'Load generator launched against {svc} for {duration}s.'})
-    return Response({'ok': False, 'error': r.stderr.strip()}, status=500)
+    if r.returncode != 0:
+        return Response({'ok': False, 'error': r.stderr.strip()}, status=500)
+
+    # A created Job is not a running load generator. The scheduler, and the
+    # namespace ResourceQuota, get their say afterwards — and they reject the
+    # POD, leaving a perfectly healthy Job with zero pods behind it. Confirm at
+    # least one pod actually came up before reporting success.
+    active, reason = 0, ''
+    for _ in range(6):
+        time.sleep(0.5)
+        got = _kubectl(['get', 'job', job_name, '-n', ns, '-o', 'json'], timeout=10)
+        if not got or got.returncode != 0:
+            continue
+        status = json.loads(got.stdout).get('status', {})
+        active = status.get('active', 0) or 0
+        if active:
+            break
+        for cond in status.get('conditions', []):
+            if cond.get('type') == 'Failed':
+                reason = cond.get('message', '') or cond.get('reason', '')
+
+    if not active:
+        ev = _kubectl(['get', 'events', '-n', ns, '--field-selector',
+                       f'involvedObject.name={job_name},reason=FailedCreate',
+                       '-o', 'jsonpath={.items[-1:].message}'], timeout=10)
+        if ev and ev.returncode == 0 and ev.stdout.strip():
+            reason = ev.stdout.strip()
+        return Response({'ok': False, 'job': job_name, 'namespace': ns,
+                         'error': reason or 'Job created but no load pods started.'},
+                        status=500)
+
+    return Response({'ok': True, 'job': job_name, 'namespace': ns, 'pods': active,
+                     'message': f'Load generator launched against {svc} for {duration}s.'})
 
 
 @api_view(['GET'])
