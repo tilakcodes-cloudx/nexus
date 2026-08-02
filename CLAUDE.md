@@ -59,7 +59,59 @@ over nothing, i.e. hard rule #2. What was done instead closes the actual exposur
 credential committed to git) and rotates it. Revisit the Secret only when the backend
 itself moves into k3s; at that point settings.py needs no change, only the env source.
 
-NEXT: **Phase 3 — scale-to-zero + cost accounting.**
+**Phase 3 IN PROGRESS — scale-to-zero. Steps 1-3 done 2026-08-02; mechanism NOT chosen.**
+Baseline, wake-path analysis, mechanism options and test design were produced first; the
+approved order was (1) diagnose Traefik restarts, (2) add the Traefik scrape, (3) measure
+cold-request behaviour on a throwaway tenant. All three are done. NOTHING has been
+installed — no KEDA, no controller. That decision is deliberately still open.
+
+- **Step 1 — Traefik restart loop: THERE IS NO LOOP.** Boot-correlated, not a fault. See
+  the Known gotcha. Verdict: Traefik is a stable foundation; the real finding was that the
+  node is a laptop powered off by hand ~daily (also a Known gotcha now).
+- **Step 2 — Traefik metrics are scraped.** PodMonitor, not ServiceMonitor. Before: 0
+  metric names containing "traefik" (of 2311). After: 16 (of 2327), target
+  `podMonitor/monitoring/traefik/0` -> `http://10.42.0.30:9100/metrics` health UP,
+  lastError "". Proven live rather than assumed: fired 5 requests at tilak and 3 at jb,
+  counters moved +5 and +3 EXACTLY and the other six tenants stayed put.
+- **Step 3 — cold-request behaviour at zero replicas, MEASURED (throwaway tenant,
+  created and torn down; all 8 real tenants verified 200 after).** Answers below.
+
+**What a scaled-to-zero tenant does TODAY (measured 2026-08-02, not reasoned):**
+| state | code | body | size | latency |
+|-------|------|------|------|---------|
+| 2 replicas (warm)   | 200 | tenant HTML        | 896 B | 0.0011-0.0017 s |
+| **0 replicas**      | **503** | **`no available server`** | **20 B** | **0.0006-0.0008 s** |
+| host with no Ingress| 404 | `404 page not found` | 19 B | 0.0006 s |
+It returns **503 IMMEDIATELY — it does not hang and does not queue.** A 60s-timeout
+request came back in 0.016 s wall clock. This is `--providers.kubernetesingress.allowEmptyServices=true`
+(set by k3s) keeping the router registered with zero servers. Cloudflare passes the 503
+through verbatim (same 20-byte body), it does not substitute its own error page.
+**Discriminate on body size: 20 B = scaled to zero, 19 B = no route at all.** Both are
+"failure" but they mean completely different things, and the status codes (503 vs 404)
+are the only other signal.
+
+**Cold start measured at 7.16 s** (scale 0->1 until first 200). Breakdown: pod created
++0s, container started +1s, `Ready` +7s. **The bottleneck is our own readinessProbe
+config, not the container** — `initialDelaySeconds: 2, periodSeconds: 5,
+failureThreshold: 1` means a miss on the first probe costs a full 5s wait. Tuning that
+is probably the cheapest cold-start win available and needs no new component.
+
+**DECISIVE FINDING FOR THE MECHANISM CHOICE — a cold request is INVISIBLE per-tenant.**
+Traefik records the 503 ONLY at entrypoint level: every series carrying `code="503"` is
+`traefik_entrypoint_*{entrypoint="web"}`, which has NO tenant label.
+`traefik_service_requests_total{service="tenant-coldtest-..."}` recorded only the 200s and
+never incremented for the 503s — because Traefik never forwarded to the service, so the
+service counter never fired. `traefik_router_*` metrics would carry per-router labels but
+are OFF (0 series; `--metrics.prometheus.addRoutersLabels` is not in Traefik's args, and
+adding it means redeploying Traefik).
+Therefore: `traefik_service_requests_total` is a GOOD **idle** signal (it counts real
+ingress traffic and, unlike anything pod-level, excludes kube-probe traffic) but is
+**useless as a WAKE signal**. A metrics-polling controller can tell that a tenant is idle
+but CANNOT tell that a request arrived for a sleeping tenant, or which tenant it was.
+This substantially weakens the "custom idle-controller" option and favours an in-path
+component that sees the request itself. **Do not re-derive this — it was measured.**
+
+NEXT: **choose the scale-to-zero mechanism** with the above in hand, then cost accounting.
 
 ## What this is
 NEXUS is a self-hosted, multi-tenant cloud platform ("the AWS experience on your own
@@ -95,6 +147,24 @@ If something is synthetic, it is labelled as such in the UI.**
   the tenant workloads themselves.
 - **Monitoring:** metrics-server + kube-prometheus-stack (Prometheus, Grafana, Alertmanager,
   kube-state-metrics, node-exporter) in the `monitoring` ns. Working — see Recently completed.
+  Traefik metrics are scraped via `monitoring/traefik-podmonitor.yaml` (added 2026-08-02).
+  **It is a PodMonitor, NOT a ServiceMonitor, and that is not a style choice** — the
+  kube-system `traefik` Service exposes ONLY `web`(80) and `websecure`(443). The metrics
+  entrypoint `:9100` is declared on the POD (container port named `metrics`) and on no
+  Service at all, so a ServiceMonitor has nothing to select: it would be created
+  successfully and silently never scrape. Verify with
+  `kubectl get svc traefik -n kube-system -o jsonpath='{.spec.ports[*].name}'` -> only
+  `web websecure`. Two ways to use a ServiceMonitor instead, neither taken: create a
+  separate headless `traefik-metrics` Service (2 objects instead of 1), or turn on the
+  chart's own metrics Service via HelmChartConfig (redeploys Traefik -> triggers the
+  selector-relabel risk below). The PodMonitor touches nothing Traefik owns.
+  **The `release: kube-prometheus-stack` label on it is load-bearing** — the Prometheus CR
+  sets `podMonitorSelector: {matchLabels: {release: kube-prometheus-stack}}`, so without
+  that label the object exists and is never scraped. Same trap as hard rule #2: green over
+  nothing. Prove a scrape with the target's health, never with the object's existence:
+      kubectl get podmonitor -n monitoring traefik          # object exists — NOT proof
+      curl -s 'http://10.43.187.234:9090/api/v1/targets?state=active' \
+        | grep -o 'podMonitor/monitoring/traefik[^}]*health":"[a-z]*'   # want health up
 
 ## Live tenants (DO NOT TOUCH without explicit confirmation)
 tilak, chaitanya, umbrella, ssmrv, demo2, testing, jb, **rahul** — EIGHT live namespaces.
@@ -158,6 +228,36 @@ was undocumented until 2026-08-02; it has no isolation controls and joins the ro
   pod. So "the tenant site loads" is NOT evidence about ALLOWED_HOSTS, sessions, or any
   Django-side change, in either direction. Only the API (`POST /api/tenants/`) and the
   dashboard exercise Django. Don't accept a green tenant site as proof of a backend change.
+- **Traefik's restart count is BOOT-CORRELATED, not a fault — do not re-investigate it.**
+  Diagnosed read-only 2026-08-02 at 19 restarts. The Traefik POD is never rescheduled (it
+  was created 2026-07-16 and survives reboots), so its `restartCount` accumulates one per
+  node boot, forever. `journalctl --list-boots` showed exactly 18 boots since that pod was
+  created; 18 boots + one in-boot k3s stop/start = 19. The container's lifetime brackets
+  the k3s service's lifetime precisely (container start is 10-20s after each
+  `ExecMainStartTimestamp`). `exitCode 255` + `reason: Unknown` is the signature of a
+  container killed when containerd went away during shutdown — NOT a crash (which gives an
+  app exit code), NOT a clean stop (143), NOT an OOM (which says `OOMKilled`). Ruled out
+  by evidence, not assumption: no `oom-kill` in dmesg or journal across all boots, zero
+  error/warn/fatal/panic lines in the container log, `k3s.service NRestarts=0`, and a
+  3-minute delta sample showing a flat count with an unchanged containerID.
+  **The number will keep climbing ~1 per reboot and means nothing.** Judge Traefik health
+  by container log + `/ping` + a reachability probe, never by restartCount.
+- **THIS NODE IS A LAPTOP, and it is powered off by hand ~daily.** `systemd-detect-virt` =
+  `none`, DMI = Dell Latitude 3490, chassis type 10 (laptop). Bare metal, not a VM, so
+  reboots are never live-migration. Cause of every reboot is logged and mundane: across 14
+  boots, 10 ended with `systemd-logind: Power key pressed short. System is powering down.`
+  and 4 with `Lid closed`. NOT unattended-upgrades (no `Automatic-Reboot` set anywhere in
+  /etc/apt/apt.conf.d, no `/var/run/reboot-required`), NOT thermal (no thermal/MCE events),
+  NOT power loss (every shutdown is clean). Consequences worth knowing:
+    - Every reboot is a full platform outage. 4 boots on 2026-08-02 alone
+      (05:52, 11:56, 19:29, 20:14).
+    - `BAT0/capacity` was 0% while `status=Charging` — the battery is present and at 84%
+      design health (charge_full 2597000 / design 3100000) but was fully drained, so at
+      that moment an AC blip would have killed the node instantly. Not a UPS today.
+    - 3 boots recorded a start time of `2026-04-15 18:32:53` — the RTC reading stale before
+      NTP corrects it. `timedatectl` is correct and synced now, so this is intermittent and
+      cosmetic, but it makes `journalctl --list-boots` ordering misleading.
+  This is a hardware-reliability fact about the pilot, not a bug to fix in code.
 - **NEVER verify a DB password from inside the postgres container — `trust` makes every
   password succeed.** `pg_hba.conf` in the postgres:16 image starts with
   `local all all trust` and `host all all 127.0.0.1/32 trust`, and only the final

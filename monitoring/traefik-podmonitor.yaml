@@ -1,0 +1,42 @@
+# ---------------------------------------------------------------------------
+# Traefik metrics scrape — NEXUS Phase 3 prerequisite.
+#
+# Traefik already serves Prometheus metrics on the `metrics` entrypoint (:9100),
+# enabled by the k3s-managed args --metrics.prometheus=true and
+# --metrics.prometheus.entrypoint=metrics. Nothing was scraping them.
+#
+# A PodMonitor, NOT a ServiceMonitor: the kube-system `traefik` Service exposes
+# only web(80) and websecure(443). Port 9100 is declared on the POD (named
+# `metrics`) and on no Service, so a ServiceMonitor has no endpoint to select.
+# A PodMonitor targets the pod directly and needs no new Service.
+#
+# The `release: kube-prometheus-stack` label is LOAD-BEARING. The Prometheus CR
+# sets podMonitorSelector: {matchLabels: {release: kube-prometheus-stack}}.
+# Without this label the object is created successfully and is silently never
+# scraped — a green apply over nothing.
+#
+# This yields per-tenant request counters:
+#   traefik_service_requests_total{service="tenant-<t>-<t>-svc-80@kubernetes"}
+# which is the idle signal for scale-to-zero and the usage input for the
+# Phase 4 cost dashboard. Unlike pod-level metrics, this does NOT include
+# kubelet probe traffic.
+# ---------------------------------------------------------------------------
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: traefik
+  namespace: monitoring
+  labels:
+    release: kube-prometheus-stack
+spec:
+  namespaceSelector:
+    matchNames:
+      - kube-system
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: traefik
+      app.kubernetes.io/instance: traefik-kube-system
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
