@@ -5,7 +5,12 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: nexus_admin
-      POSTGRES_PASSWORD: changeme_dev_only
+      # Value comes from the gitignored infra/compose/.env (compose auto-loads it from
+      # the project dir). The ":?" form makes compose ABORT if it is unset or empty —
+      # never fall back to a default, or a rebuilt volume gets a silent wrong password.
+      # NOTE: postgres only reads this when the pgdata volume is FIRST initialized.
+      # Rotating an existing DB needs ALTER ROLE; editing this line alone does nothing.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in infra/compose/.env}
       POSTGRES_DB: nexus_core
     ports:
       - "5432:5432"

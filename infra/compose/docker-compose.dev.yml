@@ -5,7 +5,9 @@ services:
     container_name: nexus_postgres
     environment:
       POSTGRES_USER: nexus_admin
-      POSTGRES_PASSWORD: changeme_dev_only
+      # See docker-compose.yml for the full note. Value from gitignored
+      # infra/compose/.env; ":?" aborts rather than defaulting to a stale password.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in infra/compose/.env}
       POSTGRES_DB: nexus_core
     ports:
       - "5432:5432"

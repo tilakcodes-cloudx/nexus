@@ -37,18 +37,29 @@ Still open, low priority — known and accepted, none of them block Phase 2:
   backend/infra/views.py is written but never triggered — forcing it needs a namespace
   filled to its 15-pod ceiling first.
 
-**Phase 2 is IN PROGRESS — steps 1 and 2 are DONE AND VERIFIED LIVE.**
+**Phase 2 is CLOSED — all three steps DONE AND VERIFIED LIVE (2026-08-02).**
 - Step 1: DJANGO_SECRET_KEY rotated 2026-08-02, every JWT invalidated. Proven.
 - Step 2: ALLOWED_HOSTS tightened (no `'*'`) and nexus-ops/fix-ip.sh patched so it can no
   longer put the wildcard back. Live since the 13:47:08 restart and verified against the
   RUNNING service by four checks, including a real tenant created and torn down under the
   new config. Details under Recently completed.
+- Step 3: DB password rotated off `changeme_dev_only` and the plaintext removed from BOTH
+  committed compose files. **NOT done with a k8s Secret — deliberately.** See below.
 
-NEXT: **Phase 2 step 3 — move the plaintext DB credentials into Kubernetes
-Secrets.** DB_NAME/DB_USER/DB_PASSWORD/DB_HOST/DB_PORT currently live in the gitignored
-backend/.env, and `infra/compose/docker-compose.yml` carries
-`POSTGRES_PASSWORD: changeme_dev_only` in the clear (committed in d9b0a44). Move both to
-k8s Secrets / env indirection. This is the last step of Phase 2.
+**Why step 3 did NOT use Kubernetes Secrets (decided 2026-08-02 — do not "fix" this).**
+The plan said "move DB creds into k8s Secrets". Investigation showed neither consumer of
+those creds runs in Kubernetes:
+  - Django backend = systemd unit `nexus-backend`, a uvicorn process ON THE HOST. Not a
+    pod. Cannot mount a Secret; `envFrom` is meaningless for it. It reads backend/.env
+    via `load_dotenv()` at settings.py:8.
+  - Postgres = a DOCKER container (`nexus_postgres`, from infra/compose/docker-compose.yml).
+    Also not a pod.
+A k8s Secret would therefore have had NO READER, while the plaintext kept working — green
+over nothing, i.e. hard rule #2. What was done instead closes the actual exposure (the
+credential committed to git) and rotates it. Revisit the Secret only when the backend
+itself moves into k3s; at that point settings.py needs no change, only the env source.
+
+NEXT: **Phase 3 — scale-to-zero + cost accounting.**
 
 ## What this is
 NEXUS is a self-hosted, multi-tenant cloud platform ("the AWS experience on your own
@@ -75,7 +86,13 @@ If something is synthetic, it is labelled as such in the UI.**
   See "Dual-path problem" below.
 - **Routing:** Traefik (clusterIP 10.43.240.242) + Cloudflare Tunnel (systemd `cloudflared`,
   /etc/cloudflared/config.yml, wildcard *.orcanexus.online). cert-manager for TLS.
-- **DB:** PostgreSQL 16, creds via env vars (DB_NAME/DB_USER/DB_PASSWORD/DB_HOST/DB_PORT).
+- **DB:** PostgreSQL 16 — running as a DOCKER container (`nexus_postgres`, from
+  infra/compose/docker-compose.yml), NOT in k3s and not on the host. Published on
+  0.0.0.0:5432. Creds via env vars (DB_NAME/DB_USER/DB_PASSWORD/DB_HOST/DB_PORT) read
+  from the gitignored backend/.env. `redis` (nexus_redis) runs from the same compose
+  file; the `backend` service defined there is NOT running — the backend is the systemd
+  unit. Worth knowing: nothing in this platform's data path runs inside Kubernetes except
+  the tenant workloads themselves.
 - **Monitoring:** metrics-server + kube-prometheus-stack (Prometheus, Grafana, Alertmanager,
   kube-state-metrics, node-exporter) in the `monitoring` ns. Working — see Recently completed.
 
@@ -141,6 +158,29 @@ was undocumented until 2026-08-02; it has no isolation controls and joins the ro
   pod. So "the tenant site loads" is NOT evidence about ALLOWED_HOSTS, sessions, or any
   Django-side change, in either direction. Only the API (`POST /api/tenants/`) and the
   dashboard exercise Django. Don't accept a green tenant site as proof of a backend change.
+- **NEVER verify a DB password from inside the postgres container — `trust` makes every
+  password succeed.** `pg_hba.conf` in the postgres:16 image starts with
+  `local all all trust` and `host all all 127.0.0.1/32 trust`, and only the final
+  `host all all all scram-sha-256` actually checks a password. So
+  `docker exec nexus_postgres psql -U nexus_admin -h 127.0.0.1 ...` connects over a TRUST
+  rule and returns success for ANY password — including a deliberately bogus one. This is
+  the same class of trap as verify_secretkey.sh: a check that cannot fail proves nothing.
+  Caught live on 2026-08-02, where it briefly reported an un-rotated password as rotated.
+  Correct method — connect from the HOST over the published port, so the source is the
+  docker gateway (172.18.0.1) and the scram rule applies. Use the backend's own psycopg2,
+  which is exactly the path Django takes:
+      /home/orcab/nexus/backend/venv/bin/python -c "import psycopg2; psycopg2.connect(
+        dbname='nexus_core', user='nexus_admin', password=PW,
+        host='127.0.0.1', port=5432, connect_timeout=5)"
+  ALWAYS run three cases: old password (expect REJECTED), new password (expect ACCEPTED),
+  and a BOGUS control (expect REJECTED). Without the bogus control you cannot tell a real
+  rejection from a broken test.
+- **`POSTGRES_PASSWORD` in compose only applies at FIRST volume init.** The `pgdata`
+  volume already exists, so editing that line changes nothing about the live password —
+  and worse, it leaves the compose file disagreeing with reality while the backend (which
+  reads backend/.env, not compose) keeps working, hiding the mismatch until a rebuild.
+  Rotating a live DB password requires `ALTER ROLE`; the compose/env edit only keeps the
+  declared value in sync.
 
 ## Dual-path problem (architectural — decided: patch both for now, converge on Terraform later)
 There are TWO independent definitions of "what a tenant is": k8s_provisioner.py (Django) and
@@ -151,7 +191,11 @@ For now: keep both, patch to parity when needed. Any manual kubectl delete can r
 Terraform state — reconcile when it happens.
 
 ## Known issues — scheduled work (do NOT fix mid-sprint; slotted into phases)
-- **Secrets in plaintext:** DB creds in env/config. → Phase 2.
+- **Secrets in plaintext — CLOSED 2026-08-02 (Phase 2 step 3).** The DB password is
+  rotated and no longer appears in any tracked file. Remaining, accepted, NOT closed:
+  the credential still lands in plaintext on disk in two gitignored 0600 files
+  (backend/.env, infra/compose/.env), because the host-systemd + docker architecture has
+  nowhere better to put it. See Recently completed.
 - **Django SECRET_KEY was committed to git history — NEUTRALISED 2026-08-02 by rotation.**
   The key was hardcoded in settings.py:14 and pushed in commit a4580fb (Phase 1), so the
   OLD value is still readable in git history forever. That value is now dead: it was
@@ -200,9 +244,19 @@ Terraform state — reconcile when it happens.
   network change) silently puts the wildcard back, and prints "ALLOWED_HOSTS updated" as
   if it succeeded. Patch fix-ip.sh in the SAME change that tightens settings.py, not after.
   Committed as-is in 5ed72ac (honest current state). → Phase 2, with ALLOWED_HOSTS.
-- **docker-compose POSTGRES_PASSWORD in plaintext** — `infra/compose/docker-compose.yml`
-  carries `POSTGRES_PASSWORD: changeme_dev_only` in the clear. Committed as-is in d9b0a44.
-  Rotate into a k8s Secret / env indirection with the other creds. → Phase 2.
+- **docker-compose POSTGRES_PASSWORD in plaintext — CLOSED 2026-08-02.** Both compose
+  files (there were TWO, not one — `docker-compose.yml` AND `docker-compose.dev.yml`, the
+  latter never previously logged here) now use
+  `POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in infra/compose/.env}`.
+  The `:?` form is load-bearing: compose ABORTS when the value is missing instead of
+  falling back to a default, so a rebuilt volume can never silently get a wrong password.
+- **Postgres is published on 0.0.0.0:5432 — still open, accepted, worth revisiting.**
+  `docker port nexus_postgres` -> `0.0.0.0:5432` and `[::]:5432`, so the DB is reachable
+  from any host on the LAN, and `nexus_admin` is a SUPERUSER (`rolsuper=t`). This is why
+  the 2026-08-02 password rotation mattered rather than being hygiene. Binding to
+  `127.0.0.1:5432` would close it, since the only consumer is the backend on the same
+  host — but that would break the compose `backend` service if it is ever actually run
+  (it is currently defined and NOT running). Not changed as part of Phase 2.
 - **Redeploying ssmrv through the Django/platform path re-wedges it.** ssmrv's workload is
   Terraform-owned, but `k8s_provisioner.py` patches the same Deployment and adds its own
   container (`{schema}-app`, `nginx:alpine`, port 80). That container cannot run under the
@@ -221,7 +275,9 @@ Terraform state — reconcile when it happens.
 
 ## Build plan (phases — do in order, verify each before next)
 1. Observability — Prometheus + Grafana, per-tenant dashboards. (DONE — see Recently completed)
-2. Secrets management — move plaintext creds to k8s Secrets.
+2. Secrets management — plaintext creds out of git. (DONE 2026-08-02, all 3 steps.
+   Scope note: delivered WITHOUT k8s Secrets, on purpose — neither the backend nor
+   postgres runs in k8s, so a Secret would have had no reader. See STOPPED HERE.)
 3. Scale-to-zero + cost accounting (AWS-equivalent-cost dashboard).
 4. Backups & restore — scheduled per-tenant schema dumps + one-click restore.
 5. File/media storage — writable per-tenant volume (also solves large media like videos).
@@ -404,6 +460,56 @@ before enabling, or `-auto-approve` runs unattended against live tenants.
 Until then, every apply is run by a human from the node. That is the honest delivery model.
 
 ## Recently completed
+- **DB password rotated + plaintext removed from both compose files (2026-08-02) —
+  Phase 2 step 3, DONE AND VERIFIED LIVE. Phase 2 is now CLOSED.**
+  Backups: `backend/.env.bak-20260802-194211` (holds the DEAD old password, chmod 600),
+  `infra/compose/docker-compose.yml.bak-20260802-194211`,
+  `infra/compose/docker-compose.dev.yml.bak-20260802-194211`, `CLAUDE.md.bak-20260802-194211`.
+  Old password `changeme_dev_only` (sha256[:12] `40fc4c5cbc39`) -> new `5ac56cd3b784`,
+  43 chars, generated with `secrets.token_urlsafe(32)` — token_urlsafe again, NOT
+  `get_random_secret_key()`, for the same python-dotenv `#`-truncation reason as the
+  SECRET_KEY rotation. The old value stays readable in git history forever (commits
+  a4580fb, adda198, d570561, 35dfcba) and is now dead, exactly like the SECRET_KEY.
+  What changed:
+    - `backend/.env` DB_PASSWORD (surgical: the patch script asserted exactly one
+      DB_PASSWORD line, that new != old, and diffed every other line against the backup —
+      DJANGO_SECRET_KEY, the unrelated SECRET_KEY, and DB_NAME/USER/HOST/PORT byte-identical).
+      Mode tightened 664 -> 600.
+    - NEW gitignored `infra/compose/.env` (mode 600) holding POSTGRES_PASSWORD, auto-loaded
+      by compose from the project dir. Kept in sync with backend/.env by hand — they are
+      the same credential.
+    - Both compose files switched to `${POSTGRES_PASSWORD:?...}`. NO k8s Secret — see the
+      "Why step 3 did NOT use Kubernetes Secrets" note in STOPPED HERE.
+    - `ALTER ROLE nexus_admin PASSWORD ...` — the actual rotation. Confirmed
+      `log_statement = none` first so the password was not written to the postgres log.
+  **Honest note on how it went: the restart step failed and the API was down for ~4
+  minutes.** `sudo systemctl restart nexus-backend` cannot run non-interactively from the
+  agent shell (`sudo: A terminal is required to authenticate`), so ALTER ROLE landed while
+  the old uvicorn process was still holding the old password in `os.environ` — every
+  Django request returned 500 with `OperationalError ... password authentication failed`
+  until a human ran the restart. **Sequence this better next time: have the restart
+  command ready to run by hand, or the DB and the app WILL disagree for as long as it
+  takes.** Note `systemctl is-active` said `active` throughout — the process was alive and
+  simply could not authenticate, so is-active is NOT a health signal here.
+  Blast radius during the outage, measured not assumed: all 8 tenant sites stayed 200
+  through Traefik (they are Traefik -> nginx and never touch Django), frontend 200, no
+  data touched — ALTER ROLE changes only the role's password.
+  Verified after the restart (PID 2479 -> 19126, ActiveEnterTimestamp 19:54:57 > .env
+  mtime 19:46:28), all seven:
+    old password from the host          -> REJECTED   <- PROOF the rotation is real
+    new password from the host          -> ACCEPTED
+    bogus password from the host        -> REJECTED   <- control, proves the test can fail
+    GET /api/auth/login/                -> 405 (view reached)
+    GET /api/tenants/                   -> 401 (auth required; was 500 while broken)
+    Django ORM connection               -> 14 schemas visible, current_user nexus_admin
+    temp-table write + rollback         -> write path OK
+    8/8 tenant sites + frontend         -> 200
+    grep for the old password in tracked files -> CLEAN
+  **The password checks MUST be run from the host, not `docker exec` — see the pg_hba
+  `trust` gotcha above. The first attempt used docker exec and wrongly reported the
+  un-rotated password as already rotated.**
+  Checks 4-6 prove the RUNNING process; the psycopg2 checks run in a separate process and
+  prove what the DB accepts. Both are needed — neither alone shows the app reconnected.
 - **ALLOWED_HOSTS tightened + fix-ip.sh patched (2026-08-02) — Phase 2 step 2, DONE AND
   VERIFIED LIVE.** Live since the restart at 13:47:08 (PID 52783, after the 13:15:57 edit).
   Backups: `backend/nexus_core/settings.py.bak-20260802-131550`,
