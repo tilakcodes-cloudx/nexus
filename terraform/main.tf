@@ -235,8 +235,11 @@ resource "kubernetes_deployment" "tenant_app" {
           }
 
           security_context {
-            allow_privilege_escalation = false
-            read_only_root_filesystem  = true
+            # DELIBERATE MISCONFIGURATION — this branch exists only to prove the
+            # CI security gate rejects it. Never merge.
+            privileged                 = true
+            allow_privilege_escalation = true
+            read_only_root_filesystem  = false
             run_as_non_root            = true
             run_as_user                = 101
 
