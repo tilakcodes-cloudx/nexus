@@ -34,25 +34,14 @@ Still open, low priority — known and accepted, none of them block Phase 2:
   backend/infra/views.py is written but never triggered — forcing it needs a namespace
   filled to its 15-pod ceiling first.
 
-**Phase 2 is IN PROGRESS — step 1 DONE, step 2 APPLIED BUT NOT YET VERIFIED.**
-- Step 1: DJANGO_SECRET_KEY rotated 2026-08-02, every JWT invalidated. DONE and proven.
-- Step 2: ALLOWED_HOSTS tightened and nexus-ops/fix-ip.sh patched, both written to disk
-  2026-08-02 13:15. **The backend has NOT been restarted since, so the running process is
-  still serving the OLD `'*'` wildcard config.** Nothing is verified until it restarts.
+**Phase 2 is IN PROGRESS — steps 1 and 2 are DONE AND VERIFIED LIVE.**
+- Step 1: DJANGO_SECRET_KEY rotated 2026-08-02, every JWT invalidated. Proven.
+- Step 2: ALLOWED_HOSTS tightened (no `'*'`) and nexus-ops/fix-ip.sh patched so it can no
+  longer put the wildcard back. Live since the 13:47:08 restart and verified against the
+  RUNNING service by four checks, including a real tenant created and torn down under the
+  new config. Details under Recently completed.
 
-**FIRST THING NEXT SESSION — finish step 2:**
-    sudo systemctl restart nexus-backend
-then run these four, all of which are currently unproven:
-    1. curl -H "Host: tilak.orcanexus.online" http://10.43.240.242/        -> 200
-    2. curl -H "Host: 192.168.31.131" http://192.168.31.131:8000/api/...   -> not 400
-    3. curl -H "Host: evil.com" http://127.0.0.1:8000/api/...              -> 400 DisallowedHost
-    4. POST /api/tenants/ for a throwaway subdomain                        -> 201, then tear down
-Check 4 is the one that actually tests instant deploy against the new config. NOTE: a
-tenant SITE at <t>.orcanexus.online is served Traefik -> nginx and never touches Django,
-so "the tenant site loads" is NOT evidence about ALLOWED_HOSTS either way. Only the
-creation API call and the dashboard exercise host validation.
-
-NEXT after that: **Phase 2 step 3 — move the plaintext DB credentials into Kubernetes
+NEXT: **Phase 2 step 3 — move the plaintext DB credentials into Kubernetes
 Secrets.** DB_NAME/DB_USER/DB_PASSWORD/DB_HOST/DB_PORT currently live in the gitignored
 backend/.env, and `infra/compose/docker-compose.yml` carries
 `POSTGRES_PASSWORD: changeme_dev_only` in the clear (committed in d9b0a44). Move both to
@@ -132,6 +121,20 @@ was undocumented until 2026-08-02; it has no isolation controls and joins the ro
 - Redeploying a tenant must roll pods (site-hash annotation on pod template) or new HTML
   won't take effect.
 - Bracketed-paste can mangle terminal input; prefer writing files over pasting long commands.
+- **A rejected Host header returns 404 here, NOT 400 — and 404 is ambiguous.** django-tenants'
+  `TenantMainMiddleware` runs first in MIDDLEWARE, catches Django's `DisallowedHost` and
+  returns an empty `HttpResponseNotFound`. So testing ALLOWED_HOSTS by expecting 400 will
+  wrongly read as a FAILED rejection. Worse, TWO different mechanisms return 404, so the
+  status code alone cannot tell you which fired. Discriminate on the BODY:
+      Host: evil.com          -> 404, 0 bytes            = ALLOWED_HOSTS rejection (good)
+      Host: 192.168.31.131    -> 404, Django debug page  = host ALLOWED, no tenant Domain
+      Host: 192.168.31.100    -> 405, DRF JSON           = full path works
+  Also note nothing lands in the log — `grep DisallowedHost logs/backend.log` returns 0
+  even when rejections are happening, so the log is not a usable signal either.
+- **A tenant SITE never touches Django.** `<t>.orcanexus.online` is served Traefik -> nginx
+  pod. So "the tenant site loads" is NOT evidence about ALLOWED_HOSTS, sessions, or any
+  Django-side change, in either direction. Only the API (`POST /api/tenants/`) and the
+  dashboard exercise Django. Don't accept a green tenant site as proof of a backend change.
 
 ## Dual-path problem (architectural — decided: patch both for now, converge on Terraform later)
 There are TWO independent definitions of "what a tenant is": k8s_provisioner.py (Django) and
@@ -151,10 +154,13 @@ Terraform state — reconcile when it happens.
   `SECRET_KEY` with a DIFFERENT value — do not switch settings.py to that name, it would
   silently rotate the key again. SIMPLE_JWT sets no SIGNING_KEY, so this key signs every
   tenant's access/refresh tokens. History rewrite was NOT done and is not needed.
-- **ALLOWED_HOSTS wildcard — FIXED ON DISK 2026-08-02, NOT YET LOADED.** settings.py now
-  declares six explicit entries and no `'*'`; fix-ip.sh can no longer put the wildcard back.
-  But the backend has not restarted since the edit, so the live process is STILL running
-  the old wildcard. Restart to make it real — see STOPPED HERE for the four checks.
+- **ALLOWED_HOSTS wildcard — CLOSED 2026-08-02.** settings.py declares six explicit entries
+  and no `'*'`, fix-ip.sh can no longer put the wildcard back, and it is live and verified
+  against the running service. See Recently completed. Remaining nit, low priority:
+  `192.168.31.131` is in ALLOWED_HOSTS but is NOT a django-tenants Domain, so a request
+  with that Host passes host validation and then 404s at tenant resolution. Pre-existing
+  and harmless today (the frontend targets https://api.orcanexus.online); fix-ip.sh
+  section 5 registers the detected IP as a public-schema Domain if it ever runs.
 - **NEW TENANTS ARRIVE UN-ISOLATED — structural gap, bit us with `rahul` 2026-08-02.**
   The Django provisioning path (`k8s_provisioner.py`) creates namespace + Deployment +
   Service + HPA + Ingress, but NetworkPolicy and ResourceQuota are Terraform-owned via
@@ -336,11 +342,25 @@ before enabling, or `-auto-approve` runs unattended against live tenants.
 Until then, every apply is run by a human from the node. That is the honest delivery model.
 
 ## Recently completed
-- **ALLOWED_HOSTS tightened + fix-ip.sh patched (2026-08-02) — Phase 2 step 2, WRITTEN BUT
-  NOT YET LIVE.** Both files are edited and validated on disk; the backend has not been
-  restarted, so none of it is in effect yet and none of it is verified end to end.
+- **ALLOWED_HOSTS tightened + fix-ip.sh patched (2026-08-02) — Phase 2 step 2, DONE AND
+  VERIFIED LIVE.** Live since the restart at 13:47:08 (PID 52783, after the 13:15:57 edit).
   Backups: `backend/nexus_core/settings.py.bak-20260802-131550`,
   `nexus-ops/fix-ip.sh.bak-20260802-131550`.
+  Verified against the RUNNING service, all four:
+    1. tilak/ssmrv/demo2/rahul via Traefik                          -> 200 (unaffected)
+    2. Host 192.168.31.100 / 127.0.0.1 / localhost /
+       api.orcanexus.online on :8000/api/auth/login/                -> 405 (view reached)
+    3. Host evil.com / orcanexus.online.evil.com / notorcanexus.online
+       / 192.168.31.99                                              -> REJECTED
+    4. POST /api/tenants/ subdomain=hosttest                        -> 201, deployment 2/2,
+       svc+HPA+ingress, hosttest.orcanexus.online served its own HTML at 200; then torn
+       down -> namespace gone, Postgres schema dropped, 2 domains + tenant row removed,
+       the 8 real tenants untouched.
+  Check 4 is the one that actually proves instant deploy survives the change — and it ran
+  under the new config, unlike the manual `rahul` creation earlier the same day (that one
+  predated the restart, so it proved nothing about this change).
+  **Check 3 returns 404, not 400** — see the Known gotcha above before re-testing this;
+  grading on status code alone gets both check 2 and check 3 backwards.
   settings.py now declares, with no `'*'`:
     ['.orcanexus.online', '.nexus.local', '192.168.31.131', '192.168.31.100',
      'localhost', '127.0.0.1']
@@ -362,11 +382,11 @@ Until then, every apply is run by a human from the node. That is the honest deli
   evil.com, `orcanexus.online.evil.com` (suffix confusion) and a wrong same-subnet IP.
   Caveat on those proofs: all of them ran in short-lived processes reading the file. NONE
   of them exercise the running service. See STOPPED HERE for what still has to be run.
-  Note: `rahul` was created manually on 2026-08-02 and works, but that happened under the
-  OLD wildcard config (backend PID 27745, started 12:52:01; settings.py edited 13:15:57),
-  so it is NOT evidence that instant deploy survives this change. A tenant site is served
-  Traefik -> nginx and never reaches Django, so site reachability could never be that
-  evidence anyway — only a `POST /api/tenants/` under the new config can be.
+  Caveat on the pre-apply proofs: they ran in short-lived processes reading the file, not
+  against the service. The four checks above are what closed that gap.
+  **The isolation gap was re-confirmed as structural during this work:** the throwaway
+  `hosttest` tenant came up with no NetworkPolicy and no ResourceQuota, exactly like
+  `rahul`. It is the provisioning path, not a one-off mistake. See Known issues.
 - **DJANGO_SECRET_KEY rotated (2026-08-02) — Phase 2 step 1 of 3.** Every JWT in
   circulation was invalidated; all users across all seven tenants were signed out and had
   to log in again. Backup at `backend/.env.bak-20260802-123512` (holds the dead old key).
