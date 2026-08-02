@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ===========================================================================
-#  NEXUS backup — Phase 4, tier 1 (local) + tier 2 (off-box to Cloudflare R2)
+#  NEXUS backup — Phase 4, tier 1 (local) + tier 2 (off-box to Google Drive)
 # ---------------------------------------------------------------------------
 #  WHAT THIS PROTECTS, and why it is only one database:
 #
@@ -28,8 +28,14 @@ PG_CONTAINER="${PG_CONTAINER:-nexus_postgres}"
 PG_DB="${PG_DB:-nexus_core}"
 PG_USER="${PG_USER:-nexus_admin}"
 ENV_FILES=(/home/orcab/nexus/backend/.env /home/orcab/nexus/infra/compose/.env)
-RCLONE_REMOTE="${RCLONE_REMOTE:-r2}"
-RCLONE_BUCKET="${RCLONE_BUCKET:-nexus-backups}"
+# Off-box target is Google Drive, NOT R2 — R2 was blocked on having no payment
+# method. `RCLONE_PATH` is a Drive FOLDER, not an S3 bucket; the name changed
+# from RCLONE_BUCKET to stop the S3 vocabulary implying S3 semantics.
+# Nothing below is backend-specific: `rclone copy` and `rclone ls` take the same
+# arguments for drive as for s3, and no --s3-* / --endpoint / provider flag is
+# passed anywhere in this script. Retargeting is a remote-name change only.
+RCLONE_REMOTE="${RCLONE_REMOTE:-gdrive}"
+RCLONE_PATH="${RCLONE_PATH:-nexus-backups}"
 RCLONE_BIN="${RCLONE_BIN:-/home/orcab/.local/bin/rclone}"
 RCLONE_CONF="${RCLONE_CONF:-/home/orcab/.config/rclone/rclone.conf}"
 
@@ -104,17 +110,29 @@ chmod 600 "$DUMP" "$MANIFEST"
 log "manifest written"
 
 # --- 4. Off-box copy (tier 2) ---------------------------------------------
-# Skipped loudly, never silently, when R2 is not configured yet.
+# Skipped loudly, never silently, when the off-box remote is not configured.
 if [ -x "$RCLONE_BIN" ] && [ -f "$RCLONE_CONF" ] && "$RCLONE_BIN" --config "$RCLONE_CONF" listremotes 2>/dev/null | grep -q "^${RCLONE_REMOTE}:"; then
-  log "off-box: copying to ${RCLONE_REMOTE}:${RCLONE_BUCKET}/${TS}/"
-  "$RCLONE_BIN" --config "$RCLONE_CONF" copy "$STAMP_DIR" "${RCLONE_REMOTE}:${RCLONE_BUCKET}/${TS}/" \
+  log "off-box: copying to ${RCLONE_REMOTE}:${RCLONE_PATH}/${TS}/"
+  "$RCLONE_BIN" --config "$RCLONE_CONF" copy "$STAMP_DIR" "${RCLONE_REMOTE}:${RCLONE_PATH}/${TS}/" \
     || fail "off-box copy FAILED — local backup is fine but this run is NOT off-box"
-  REMOTE_N="$("$RCLONE_BIN" --config "$RCLONE_CONF" ls "${RCLONE_REMOTE}:${RCLONE_BUCKET}/${TS}/" | wc -l)"
+  # `rclone ls` writes file lines to STDOUT and its client_id retirement NOTICE
+  # to STDERR, so this count is files only. Verified explicitly rather than
+  # assumed — if the NOTICE ever landed on stdout it would inflate the count and
+  # let a short upload satisfy the >=3 gate.
+  REMOTE_N="$("$RCLONE_BIN" --config "$RCLONE_CONF" ls "${RCLONE_REMOTE}:${RCLONE_PATH}/${TS}/" 2>/dev/null | wc -l)"
   [ "$REMOTE_N" -ge 3 ] || fail "off-box copy landed only ${REMOTE_N} files, expected 3"
-  log "off-box OK: ${REMOTE_N} files verified present in R2"
-  echo "offbox: ${RCLONE_REMOTE}:${RCLONE_BUCKET}/${TS}/ (${REMOTE_N} files)" >> "$MANIFEST"
+  log "off-box OK: ${REMOTE_N} files verified present on ${RCLONE_REMOTE}"
+  echo "offbox: ${RCLONE_REMOTE}:${RCLONE_PATH}/${TS}/ (${REMOTE_N} files)" >> "$MANIFEST"
+  # The offbox line can only be written AFTER the copy succeeded, which left the
+  # remote manifest 57 bytes shorter than the local one and made a local-vs-remote
+  # size check report a false mismatch on MANIFEST.txt. The dump and the tarball
+  # were always identical — only this trailing line was missing — but a
+  # verification that cries wolf gets ignored, so re-push the manifest.
+  "$RCLONE_BIN" --config "$RCLONE_CONF" copy "$MANIFEST" "${RCLONE_REMOTE}:${RCLONE_PATH}/${TS}/" \
+    || fail "manifest re-push FAILED — remote manifest is stale"
+  log "off-box: manifest re-pushed with offbox line"
 else
-  log "off-box: SKIPPED — R2 not configured (rclone bin/config/remote missing)."
+  log "off-box: SKIPPED — remote '${RCLONE_REMOTE}' not configured (rclone bin/config/remote missing)."
   log "off-box: THIS BACKUP EXISTS ONLY ON THIS DISK."
   echo "offbox: NOT CONFIGURED — local only" >> "$MANIFEST"
 fi

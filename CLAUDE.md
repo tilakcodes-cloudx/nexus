@@ -317,6 +317,33 @@ For now: keep both, patch to parity when needed. Any manual kubectl delete can r
 Terraform state — reconcile when it happens.
 
 ## Known issues — scheduled work (do NOT fix mid-sprint; slotted into phases)
+- **Off-box backup target is GOOGLE DRIVE, not R2 (changed 2026-08-02).** R2 was
+  specced and written up first, then abandoned at the credential step: creating an R2
+  bucket requires a Cloudflare account with a **payment method**, and none was
+  available. Drive was chosen because it is free with no card, and the 15 GB free tier
+  dwarfs the ~10 MB steady state (730 KB/run x 14 days).
+    - rclone remote name is **`gdrive`** and the script keys off exactly that string.
+    - Scope is **`drive.file`**, deliberately NOT full `drive`. rclone can only see
+      files it created, so `rclone lsd gdrive:` legitimately returns NOTHING at top
+      level and that is not an error — do not "fix" it by widening the scope.
+    - Nothing in backup-nexus.sh is backend-specific. Verified: the only rclone verbs
+      used are `listremotes`, `copy` and `ls`, with no `--s3-*`, `--endpoint`,
+      provider or region flag anywhere. Retargeting is a remote-name change only.
+    - R2 may be revisited if a card ever becomes available; `nexus-ops/GDRIVE-SETUP.md`
+      records both paths.
+- **rclone's shared Google Drive client_id is being RETIRED during 2026 — known
+  follow-up, not urgent.** Every rclone call against `gdrive:` prints
+  `NOTICE: ... shared Google Drive client_id, which is being retired and will stop
+  working during 2026`. When it goes, **the off-box leg starts failing** — loudly, not
+  silently, because the script `fail`s the whole run if `rclone copy` errors or if
+  fewer than 3 files land. Fix is to create a dedicated Google Cloud OAuth client_id
+  and add `client_id`/`client_secret` to the `[gdrive]` remote
+  (https://rclone.org/drive/#making-your-own-client-id). Do it before the warning
+  becomes an outage.
+    - Operationally relevant: that NOTICE goes to **stderr**, verified empirically.
+      The script's `rclone ls | wc -l` file-count gate redirects `2>/dev/null` so the
+      NOTICE cannot be miscounted as a file. If that redirect is ever removed, a
+      short upload could satisfy the `>= 3` check on the strength of a warning line.
 - **BACKUP GAPS — deliberately accepted 2026-08-02, do NOT treat as oversights.**
   Phase 4 backs up ONE thing: `nexus_core` (pg_dump -Fc) plus the two .env files.
   That is a scoping decision backed by measurement, not laziness — see the Phase 4

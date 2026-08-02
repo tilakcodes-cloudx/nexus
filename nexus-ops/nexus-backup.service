@@ -1,5 +1,5 @@
 [Unit]
-Description=NEXUS backup (pg_dump nexus_core + env secrets, local + off-box to R2)
+Description=NEXUS backup (pg_dump nexus_core + env secrets, local + off-box to Google Drive)
 Documentation=file:/home/orcab/nexus/nexus-ops/backup-nexus.sh
 # Postgres runs as a DOCKER container, not a pod and not a host service, so the
 # dependency is on docker rather than on postgresql.service (which does not exist).
