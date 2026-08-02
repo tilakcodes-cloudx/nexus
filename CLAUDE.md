@@ -2,10 +2,13 @@
 
 ## STOPPED HERE (2026-08-02)
 **Phases 1 and 6 are CLOSED.** Phase 6 is done in both halves:
-- **Isolation:** all seven tenants (ssmrv, demo2, tilak, chaitanya, umbrella, testing, jb)
-  carry a NetworkPolicy AND a ResourceQuota, all codified in Terraform, all probe-verified
-  on both sides — reachable through Traefik (200) and denied cross-tenant (000).
+- **Isolation:** all EIGHT tenants (ssmrv, demo2, tilak, chaitanya, umbrella, testing, jb,
+  rahul) carry a NetworkPolicy AND a ResourceQuota, all codified in Terraform, all
+  probe-verified on both sides — reachable through Traefik (200) and denied cross-tenant.
   `terraform plan` is clean; state matches the cluster. Details: "Isolation phase" below.
+  Note this is 8/8 only because `rahul` was caught and isolated by hand after the fact;
+  the provisioning path still emits un-isolated tenants (Known issues), so this number is
+  correct as of 2026-08-02 and NOT self-maintaining.
 - **CI security gates:** proven with a real red→green cycle, not asserted. Run 4 (main,
   clean) 30 passed / 0 failed → **success**. Run 5 (PR #1, privileged container) 27 passed
   / 3 failed → **failure** at Security Scan, with Plan and Apply skipped. Validate passed
@@ -14,7 +17,7 @@
 - **GitOps apply path is intentionally OFF.** `plan`/`apply` stay gated behind repo
   variable `GITOPS_CLUSTER_ACCESS`, which is a deliberate manual switch, not an oversight.
   Three real prerequisites are missing (local tfstate → a runner starts empty and would
-  try to CREATE the seven live tenants; k3s API is 127.0.0.1:6443 → unreachable from a
+  try to CREATE the eight live tenants; k3s API is 127.0.0.1:6443 → unreachable from a
   hosted runner; no `secrets.KUBECONFIG`), plus the `production` environment has no
   required reviewer. **Do not enable it by flipping the flag alone.** Until those land,
   every apply is run by a human from the node — that is the honest delivery model.
@@ -81,14 +84,10 @@ tilak, chaitanya, umbrella, ssmrv, demo2, testing, jb, **rahul** — EIGHT live 
 `rahul` was created manually through the Django/platform path on 2026-08-02 and is live and
 serving (svc 10.43.234.6, HPA 2/10, ingress rahul.nexus.local + rahul.orcanexus.online,
 HTTP 200 through Traefik).
-**`rahul` HAS NO ISOLATION — this is not theoretical, it is live.** It has no NetworkPolicy
-and no ResourceQuota, and it is absent from terraform.tfvars. Verified 2026-08-02:
-    kubectl get netpol,resourcequota -n tenant-rahul     -> No resources found
-    probe from tenant-tilak -> http://10.43.234.6/       -> HTTP 200   (should be 000)
-Cross-tenant traffic reaches it TODAY. Same gap `testing` had before its rollout: add
-`rahul` to `isolation_only_tenants` in terraform.tfvars, plan to a saved plan (expect
-exactly `2 to add`), apply, then re-run BOTH probes. Until then the "all tenants isolated"
-claim is false — it holds for seven of eight.
+`rahul` arrived with NO isolation (the structural gap below) and was isolated later the
+same day: added to `isolation_only_tenants`, planned at exactly `2 to add, 0 to change,
+0 to destroy`, applied, and verified both directions. All 8/8 tenants now carry both
+controls.
 (`bba` was listed here in error and never existed as a namespace — removed 2026-08-02.
 `testing` is real and Django-provisioned — deployment 2/2, svc, HPA max 10, ingress — but
 was undocumented until 2026-08-02; it has no isolation controls and joins the rollout list.)
@@ -131,6 +130,13 @@ was undocumented until 2026-08-02; it has no isolation controls and joins the ro
       Host: 192.168.31.100    -> 405, DRF JSON           = full path works
   Also note nothing lands in the log — `grep DisallowedHost logs/backend.log` returns 0
   even when rejections are happening, so the log is not a usable signal either.
+- **A brand-new pod's network test is a race — 000 does not mean "denied".** A pod that
+  curls from its container `args` runs before the CNI has programmed NetworkPolicy rules
+  for it, so it fails to connect regardless of policy. Always sleep the container, `kubectl
+  wait --for=condition=Ready`, then `exec` — and always pair the test with a control call
+  to a destination that MUST succeed, or "blocked" and "broken probe pod" are
+  indistinguishable. Full recipe under "Isolation phase". This produced a real false alarm
+  on 2026-08-02.
 - **A tenant SITE never touches Django.** `<t>.orcanexus.online` is served Traefik -> nginx
   pod. So "the tenant site loads" is NOT evidence about ALLOWED_HOSTS, sessions, or any
   Django-side change, in either direction. Only the API (`POST /api/tenants/`) and the
@@ -173,6 +179,10 @@ Terraform state — reconcile when it happens.
   five objects). Until then, every manually created tenant MUST be added to
   terraform.tfvars by hand, and that step is easy to forget — check
   `kubectl get netpol,resourcequota -A` when a new tenant appears.
+  `rahul` was remediated 2026-08-02 (see Isolation phase), so the count is 8/8 today. The
+  GAP ITSELF IS STILL OPEN: the next tenant onboarded through the UI arrives un-isolated
+  exactly the same way. This was reconfirmed the same day with the throwaway `hosttest`
+  tenant, which also came up with neither control.
 - **backend/verify_secretkey.sh proves CONTINUITY, not ROTATION — do not trust it for a
   rotation.** Its section 3 mints a token with the CURRENTLY-loaded key and presents it to
   a server running that same key, so after a rotation it mints with the NEW key, gets a
@@ -217,7 +227,7 @@ Terraform state — reconcile when it happens.
 5. File/media storage — writable per-tenant volume (also solves large media like videos).
 6. Isolation + CI/CD security gates — NetworkPolicy+quotas for all tenants (canary on demo2
    first), verify SAST/SCA/IaC scanning fail builds on findings.
-   Scope: **DONE 2026-08-02, both halves.** Isolation: all seven tenants have both
+   Scope: **DONE 2026-08-02, both halves.** Isolation: all eight tenants have both
    controls, codified in Terraform and probe-verified (see "Isolation phase" below).
    CI/CD gates: proven to fail a build on a real finding (see "CI security gates" below).
    RISK — Traefik selector stability: the NetworkPolicy Traefik exception matches label
@@ -247,6 +257,7 @@ NetworkPolicy + ResourceQuota are live on every tenant. Exact state as of 2026-0
 | umbrella   | yes, proven   | yes, proven   | yes                   |
 | testing    | yes, proven   | yes, proven   | yes                   |
 | jb         | yes, proven   | yes, proven   | yes                   |
+| rahul      | yes, proven   | yes, proven   | yes                   |
 
 **demo2 (canary) — DONE 2026-08-02.** Both controls are live, codified and proven.
 `demo2-quota` was created by Terraform; `demo2-deny-cross-tenant` was imported so state
@@ -273,25 +284,76 @@ planned to a saved plan (exactly `2 to add` each time), applied, and both probes
 before starting the next. All seven pass. `terraform plan` is clean — state matches the
 cluster.
 
+**rahul was isolated later the same day (2026-08-02), after the rollout had closed.** It
+was created by hand through the platform UI and arrived with neither control — see the
+structural gap under Known issues. Same procedure: added to `isolation_only_tenants`,
+planned at exactly `2 to add, 0 to change, 0 to destroy`, applied from the saved plan,
+`terraform plan` clean afterwards.
+  Pre-flight worth repeating for any future tenant: confirm the pods ALREADY declare
+  resources before adding a quota. rahul's declared requests 50m/64Mi limits 200m/128Mi,
+  identical to tilak. Had they declared none, the quota would have left the running pods
+  alone but blocked every future rollout and HPA scale-up.
+  Verified by (settled-pod method — see below):
+    curl -H "Host: rahul.orcanexus.online" http://10.43.240.242/   -> HTTP 200 (x3)
+    settled pod in tenant-tilak -> http://10.43.234.6/             -> blocked, curl exit 7
+    same pod -> its own svc 10.43.254.95                           -> HTTP 200 (control)
+    same pod -> ssmrv 10.43.8.103                                  -> blocked (control)
+    settled pod INSIDE tenant-rahul -> http://10.43.234.6/         -> HTTP 200 (x4)
+  That last one matters: it proves the same-namespace ingress rule works and the policy is
+  not silently strangling the tenant's own pod-to-pod traffic while still serving 200
+  through Traefik — the failure mode main.tf section 9 warns about.
+
 Verification probes (per tenant, both must pass):
     curl -s -o /dev/null -w '%{http_code}\n' \
       -H "Host: <t>.orcanexus.online" http://10.43.240.242/              -> expect 200
-    probe pod in tenant-<other> -> http://<t-svc-ip>/                    -> expect 000
+    SETTLED probe pod in tenant-<other> -> http://<t-svc-ip>/            -> expect blocked
 
-IMPORTANT — probe pods now need explicit resources. Every namespace has a quota that sets
-`requests.*`, and such a quota REJECTS any pod that declares none. A bare
-`kubectl run probe --image=curlimages/curl` is now Forbidden, and this kubectl (v1.36.2)
-has no `--requests`/`--limits` flags, so the resources must go through `--overrides`:
+### The probe recipe — USE THE SETTLED-POD FORM (corrected 2026-08-02)
+Two independent traps. The first was known; the second invalidated the method used for the
+whole original rollout and was only caught when isolating `rahul`.
 
-    kubectl run np1 -n tenant-demo2 --restart=Never --image=curlimages/curl --overrides='
+**Trap 1 — quotas reject pods with no resources.** Every namespace has a quota setting
+`requests.*`, so a bare `kubectl run probe --image=curlimages/curl` is Forbidden. This
+kubectl (v1.36.2) has no `--requests`/`--limits` flags, so resources must go via
+`--overrides`.
+
+**Trap 2 — a BRAND-NEW pod returns 000 whether or not a policy denies it.** The old recipe
+put curl in the container `args`, so it ran the instant the container started, before the
+CNI had programmed NetworkPolicy rules for that pod. 000 therefore meant EITHER "denied"
+OR "the pod wasn't ready yet", and nothing distinguished them. This produced a real false
+alarm: rahul's own intra-namespace traffic was reported blocked when it was fine — from a
+settled pod the same call returns 200.
+
+Correct form: sleep the container, WAIT for Ready, then exec. And ALWAYS include a control
+call to the pod's OWN service in the same run — without it, "denied" and "my probe pod is
+broken" look identical.
+
+    kubectl run persist -n tenant-<src> --restart=Never --image=curlimages/curl --overrides='
     {"spec":{"containers":[{"name":"probe","image":"curlimages/curl",
-      "args":["-m","6","-s","-o","/dev/null","-w","%{http_code}\n","http://<ip>/"],
+      "command":["sleep","300"],
       "resources":{"requests":{"cpu":"50m","memory":"64Mi"},
                    "limits":{"cpu":"200m","memory":"128Mi"}}}]}}'
-    kubectl logs np1 -n tenant-demo2     # 000 = denied, 200 = policy did not take
+    kubectl wait --for=condition=Ready pod/persist -n tenant-<src> --timeout=60s
+    sleep 10
+    # the test:
+    kubectl exec persist -n tenant-<src> -- curl -m 8 -s -o /dev/null -w '%{http_code}\n' http://<other-svc-ip>/
+    # the control (MUST be 200, proves the probe pod's networking works):
+    kubectl exec persist -n tenant-<src> -- curl -m 8 -s -o /dev/null -w '%{http_code}\n' http://<own-svc-ip>/
+    kubectl delete pod persist -n tenant-<src>
+
+Reading the result: a denied call fails to connect, so `kubectl exec` exits **7**
+(CURLE_COULDNT_CONNECT) and `-w '%{http_code}'` prints NOTHING. Piping through `| tail -1`
+will show you an empty line, not "000" — do not read that as an error in the probe. Wrap in
+`sh -c '...; echo "exit=$?"'` if the exit code is needed explicitly.
+
+The original seven tenants were rolled using the racy form. Their denials were re-confirmed
+2026-08-02 with the settled-pod method (tilak -> rahul and tilak -> ssmrv both blocked,
+while tilak -> its own svc returned 200 from the same pod), so the results stand — but the
+recipe that produced them did not constitute proof.
 
 Service IPs: tilak 10.43.254.95, chaitanya 10.43.87.16, umbrella 10.43.171.206,
-testing 10.43.209.107, jb 10.43.83.75, ssmrv 10.43.8.103, demo2 10.43.65.54.
+testing 10.43.209.107, jb 10.43.83.75, ssmrv 10.43.8.103, demo2 10.43.65.54,
+rahul 10.43.234.6.
 
 ## CI security gates — PROVEN 2026-08-02
 The gates block a bad change. Demonstrated as a controlled experiment, not an assertion:
@@ -331,7 +393,7 @@ the gate's signal was meaningless and the Apply job had never once executed.
 `plan` and `apply` are gated behind repo variable `GITOPS_CLUSTER_ACCESS`. Three real
 prerequisites are missing, all verified 2026-08-02:
 1. **State** — `backend "local"` and `*.tfstate` is gitignored, so a runner starts EMPTY
-   and `apply -auto-approve` would try to CREATE the seven live tenants. Needs a remote
+   and `apply -auto-approve` would try to CREATE the eight live tenants. Needs a remote
    backend.
 2. **Reachability** — the k3s API server is `https://127.0.0.1:6443`. No hosted runner can
    reach it. Needs a self-hosted runner on the node.

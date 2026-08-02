@@ -70,8 +70,15 @@ tenants = {
 #
 #  Rollout status (Phase 6 isolation): COMPLETE as of 2026-08-02. demo2 was the
 #  canary; chaitanya, umbrella, testing, jb and tilak followed one at a time, in
-#  that order, with both probes re-run after each. Every tenant on the platform
-#  now has a NetworkPolicy and a ResourceQuota.
+#  that order, with both probes re-run after each. rahul was added later the same
+#  day, after it was created by hand through the platform UI and arrived with
+#  neither control. Every tenant on the platform now has a NetworkPolicy and a
+#  ResourceQuota — 8/8.
+#
+#  That 8/8 is NOT self-maintaining. The Django provisioning path never creates
+#  these two objects, so any tenant onboarded through the UI lands un-isolated
+#  until someone adds it here. Check `kubectl get netpol,resourcequota -A` when a
+#  new tenant appears.
 # ============================================================================
 
 isolation_only_tenants = {
@@ -112,6 +119,18 @@ isolation_only_tenants = {
   # login and the live game, so it was canaried behind the other six.
   tilak = {
     display_name = "tilak"
+    max_replicas = 10
+  }
+
+  # Isolated 2026-08-02, AFTER the original seven-tenant rollout had closed.
+  # rahul was created by hand through the platform UI that day and arrived with
+  # NO NetworkPolicy and NO ResourceQuota — a probe from tenant-tilak reached
+  # rahul on HTTP 200 before this block existed. That is not a rahul-specific
+  # slip: the Django provisioning path never creates these two objects, so
+  # EVERY tenant onboarded through the UI lands here un-isolated until it is
+  # added to this map. max_replicas mirrors the live rahul-hpa ceiling of 10.
+  rahul = {
+    display_name = "Rahul"
     max_replicas = 10
   }
 }
