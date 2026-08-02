@@ -49,17 +49,47 @@ SETTINGS="$BACKEND_DIR/nexus_core/settings.py"
 if [ -f "$SETTINGS" ]; then
   cp "$SETTINGS" "$SETTINGS.bak"
   python3 - "$SETTINGS" "$NEW_IP" << 'PY'
-import re, sys
+import ast, re, sys
+
+# ADDITIVE by design. This block used to rewrite the whole line to a fixed
+# literal ending in '*', which silently re-opened host-header validation every
+# time the network changed — and printed "updated" as if that were a success.
+# It now only ever ADDS the detected IP and STRIPS a wildcard. It never drops
+# an entry, so it cannot revert the hardening and cannot lock this box out of
+# its own dashboard. Subdomain wildcards like '.orcanexus.online' survive
+# untouched, which is what keeps new tenants working without an edit here.
 path, ip = sys.argv[1], sys.argv[2]
-s = open(path).read()
-# Replace the whole ALLOWED_HOSTS line with a permissive-but-explicit list
-new = "ALLOWED_HOSTS = ['nexus.local', '.nexus.local', '%s', 'localhost', '127.0.0.1', '*']" % ip
-s2 = re.sub(r"^ALLOWED_HOSTS\s*=\s*\[.*?\]", new, s, count=1, flags=re.M|re.S)
-if s2 == s:
-    print("  WARNING: ALLOWED_HOSTS line not found — check settings.py manually")
-else:
-    open(path, 'w').write(s2)
-    print("  ALLOWED_HOSTS updated (includes '*' so any IP works)")
+src = open(path).read()
+
+m = re.search(r"^(ALLOWED_HOSTS\s*=\s*)(\[.*?\])", src, flags=re.M | re.S)
+if not m:
+    print("  WARNING: ALLOWED_HOSTS not found — settings.py left UNCHANGED")
+    sys.exit(0)
+
+try:
+    hosts = ast.literal_eval(m.group(2))
+except Exception as exc:
+    print("  WARNING: could not parse ALLOWED_HOSTS (%s) — settings.py left UNCHANGED" % exc)
+    sys.exit(0)
+
+kept = [h for h in hosts if h != '*']
+removed_wildcard = len(kept) != len(hosts)
+added_ip = ip not in kept
+if added_ip:
+    kept.append(ip)
+
+if not (added_ip or removed_wildcard):
+    print("  already correct: %s present, no wildcard — settings.py unchanged" % ip)
+    sys.exit(0)
+
+rendered = "[\n" + "".join("    %r,\n" % h for h in kept) + "]"
+open(path, 'w').write(src[:m.start(2)] + rendered + src[m.end(2):])
+
+if removed_wildcard:
+    print("  removed '*' — host-header validation stays enforced")
+if added_ip:
+    print("  added %s" % ip)
+print("  ALLOWED_HOSTS = %s" % kept)
 PY
 else
   red "  settings.py not found at $SETTINGS"

@@ -26,7 +26,21 @@ if not SECRET_KEY:
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
 
-ALLOWED_HOSTS = ['nexus.local', '.nexus.local', '192.168.31.100', 'localhost', '127.0.0.1', '*']  # dev-only — tighten before any public exposure
+# Host-header validation is ENFORCED — no '*'. The leading-dot entries are
+# Django subdomain wildcards: '.orcanexus.online' matches the bare domain AND
+# every subdomain, so instant tenant provisioning keeps working with no edit
+# here when a new tenant appears. Do NOT replace these with a fixed list of
+# today's tenant names, and do NOT re-add '*'.
+# nexus-ops/fix-ip.sh only ever APPENDS a detected IP to this list (it used to
+# rewrite the whole line back to a '*' literal — fixed 2026-08-02).
+ALLOWED_HOSTS = [
+    '.orcanexus.online',   # bare domain + every tenant subdomain, current and future
+    '.nexus.local',        # bare domain + tenant subdomains, LAN/dev
+    '192.168.31.131',      # this host, wlp2s0 (primary route address)
+    '192.168.31.100',      # this host, second address on wlp2s0
+    'localhost',
+    '127.0.0.1',
+]
 
 # Application definition
 SHARED_APPS = [
