@@ -17,7 +17,15 @@ variable "tenants" {
 
   type = map(object({
     display_name = string
-    image        = optional(string, "nginxinc/nginx-unprivileged:alpine")
+
+    # Pinned by digest, not just by tag. `:alpine` is a floating tag — the image
+    # behind it changes without warning, so two applies months apart can produce
+    # different infrastructure from identical code. The digest is what actually
+    # makes this reproducible, and it is what Checkov's CKV_K8S_14/CKV_K8S_43
+    # require. The tag is kept alongside it for human readability.
+    # To roll forward: docker pull, then read the new digest from
+    #   kubectl get pod -n tenant-<t> -o jsonpath='{..imageID}'
+    image        = optional(string, "nginxinc/nginx-unprivileged:alpine@sha256:a718212f9cf21e241f14067333000a3f0930292f5354fe0db269e9a2a2596b9e")
     min_replicas = optional(number, 2)
     max_replicas = optional(number, 10)
     cpu_target   = optional(number, 50)

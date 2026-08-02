@@ -185,6 +185,11 @@ resource "kubernetes_deployment" "tenant_app" {
           name  = "app"
           image = each.value.image
 
+          # The image is digest-pinned, so Always costs one registry HEAD per
+          # pod start and guarantees the node never serves a stale cached layer
+          # under a reused tag.
+          image_pull_policy = "Always"
+
           port {
             container_port = 8080
             name           = "http"
@@ -201,6 +206,22 @@ resource "kubernetes_deployment" "tenant_app" {
             }
           }
 
+          # The root filesystem is read-only (see security_context below), so the
+          # two paths nginx genuinely writes to get their own tmpfs-backed
+          # volumes. In nginxinc/nginx-unprivileged the pid file and every
+          # *_temp_path already live under /tmp (verified in the running image:
+          # `pid /tmp/nginx.pid`), and /var/cache/nginx is created at startup.
+          # Nothing else on the root filesystem is written, so it can be sealed.
+          volume_mount {
+            name       = "tmp"
+            mount_path = "/tmp"
+          }
+
+          volume_mount {
+            name       = "nginx-cache"
+            mount_path = "/var/cache/nginx"
+          }
+
           # Requests drive HPA maths; limits cap the blast radius of one tenant.
           resources {
             requests = {
@@ -215,7 +236,7 @@ resource "kubernetes_deployment" "tenant_app" {
 
           security_context {
             allow_privilege_escalation = false
-            read_only_root_filesystem  = false
+            read_only_root_filesystem  = true
             run_as_non_root            = true
             run_as_user                = 101
 
@@ -250,6 +271,27 @@ resource "kubernetes_deployment" "tenant_app" {
             config_map {
               name = each.value.site_configmap
             }
+          }
+        }
+
+        # Writable scratch for a container whose root filesystem is sealed.
+        # Memory-backed and per-pod, so nothing survives a restart — which is
+        # the point: no state should accumulate in a stateless web tier.
+        # Sized explicitly: a tmpfs is charged against the container's memory
+        # limit, so an unbounded one turns a runaway write into an OOM kill.
+        volume {
+          name = "tmp"
+          empty_dir {
+            medium     = "Memory"
+            size_limit = "16Mi"
+          }
+        }
+
+        volume {
+          name = "nginx-cache"
+          empty_dir {
+            medium     = "Memory"
+            size_limit = "16Mi"
           }
         }
       }

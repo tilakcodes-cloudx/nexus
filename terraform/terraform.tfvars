@@ -25,6 +25,15 @@ tenants = {
     cpu_target   = 50
     tier         = "standard"
 
+    # Pinned here, literally, and not left to the default in variables.tf.
+    # Checkov cannot resolve an `optional()` default through a for_each over a
+    # map variable — with the default alone it sees a blank image and fails
+    # CKV_K8S_14 and CKV_K8S_43. Spelling the digest out in the registry is what
+    # makes the pin machine-verifiable, which is the whole point of the gate.
+    # Consequence, and a good one: a tenant added without an image fails the
+    # scan, so every tenant must pin what it runs.
+    image = "nginxinc/nginx-unprivileged:alpine@sha256:a718212f9cf21e241f14067333000a3f0930292f5354fe0db269e9a2a2596b9e"
+
     # The ssmrv-site ConfigMap was created by the Django provisioner and holds
     # the tenant's index.html. Declaring it here means the Terraform-owned
     # deployment serves that content instead of the stock nginx welcome page.
@@ -45,6 +54,8 @@ tenants = {
   #   max_replicas   = 12
   #   cpu_target     = 60
   #   tier           = "enterprise"
+  #   image          = "repo/image:tag@sha256:..."  # REQUIRED: the scan fails
+  #                                                 # without an explicit digest
   #   site_configmap = "acme-site"   # optional: serve this ConfigMap as the site
   # }
 }
