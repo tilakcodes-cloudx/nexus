@@ -224,6 +224,32 @@ was undocumented until 2026-08-02; it has no isolation controls and joins the ro
   to a destination that MUST succeed, or "blocked" and "broken probe pod" are
   indistinguishable. Full recipe under "Isolation phase". This produced a real false alarm
   on 2026-08-02.
+- **Postgres is the SOURCE OF TRUTH for tenant site content — the ConfigMaps are
+  derived.** `Tenant.site_html` is a TextField, and `k8s_provisioner.py` writes the
+  `<t>-site` ConfigMap from it. Verified 2026-08-02 by md5 across all 8 tenants:
+  ConfigMap content and `md5(site_html)` matched 8/8 EXACTLY. This is why Phase 4
+  backs up one 16 MB database and nothing else — a pg_dump of `nexus_core` captures
+  every tenant's site, **including tilak's 564,743-byte game, which is in NO git
+  repo** (largest tracked file is CLAUDE.md at ~57 KB). Two consequences:
+    - Never back up the ConfigMaps as if they were primary. They are a cache.
+    - `length(site_html)` counts CHARACTERS, not bytes. tilak is 564,743 chars but
+      565,179 bytes on the wire (UTF-8 multibyte). Both numbers are correct; compare
+      md5, not length, or a healthy restore will look like a 436-byte discrepancy.
+- **Tenant workloads have NO PersistentVolumes and write no disk state.** The only PV
+  in the cluster is Prometheus's 5Gi. Every tenant volume is a `configMap`, plus
+  ssmrv's two `emptyDir`s from the read-only-rootfs hardening. Specifically:
+  **tilak's "live game" stores nothing server-side** — it is static content from a
+  ConfigMap, so there is no per-tenant upload/media state to protect. If a tenant ever
+  gains a writable volume (Phase 5, file/media storage), this assumption dies and the
+  backup scope must be revisited in the same change.
+- **A lost DB_PASSWORD is RECOVERABLE — via the same pg_hba `trust` rule that makes
+  password verification untrustworthy.** `docker exec nexus_postgres psql -U
+  nexus_admin` connects over `local all all trust` with no password at all (confirmed
+  2026-08-02), so you can always get in and `ALTER ROLE` to reset. The security
+  footgun documented above is simultaneously the recovery path. Same for
+  DJANGO_SECRET_KEY: regenerate it, everyone re-logs-in, sessions survive
+  (`SESSION_ENGINE=db`). So secrets are a LOW backup priority — do not build a vault
+  story to solve a problem that is already recoverable.
 - **A tenant SITE never touches Django.** `<t>.orcanexus.online` is served Traefik -> nginx
   pod. So "the tenant site loads" is NOT evidence about ALLOWED_HOSTS, sessions, or any
   Django-side change, in either direction. Only the API (`POST /api/tenants/`) and the
@@ -291,6 +317,33 @@ For now: keep both, patch to parity when needed. Any manual kubectl delete can r
 Terraform state — reconcile when it happens.
 
 ## Known issues — scheduled work (do NOT fix mid-sprint; slotted into phases)
+- **BACKUP GAPS — deliberately accepted 2026-08-02, do NOT treat as oversights.**
+  Phase 4 backs up ONE thing: `nexus_core` (pg_dump -Fc) plus the two .env files.
+  That is a scoping decision backed by measurement, not laziness — see the Phase 4
+  inventory. Three things are knowingly NOT backed up:
+    1. **Prometheus TSDB (the only PV in the cluster, 5Gi, `local-path`, reclaim
+       policy Delete).** Metrics history is NOT recreatable. Losing it resets the
+       Phase 3 idle baseline and the Phase 4 cost-accounting input to zero. Accepted
+       because it is observability, not tenant data. **This is the gap most likely to
+       be quietly regretted** — if cost accounting ever bills from historical data,
+       this becomes real and needs Velero or a Thanos/remote-write sidecar.
+    2. **k3s SQLite datastore** (`/var/lib/rancher/k3s/server/db`, root-owned, so
+       inspecting or backing it up is sudo-gated). Accepted because everything in it
+       is reconstructable: ssmrv + all 8 netpol/quota from Terraform, the 7
+       Django-owned workloads by re-running the provisioner against a restored DB,
+       the 8 site ConfigMaps from `site_html` (hash-proven, see below), and the 8 TLS
+       secrets from cert-manager's `nexus-selfsigned-issuer`. Rebuild cost is hours,
+       not data.
+    3. **Point-in-time recovery.** `archive_mode=off`, `wal_level=replica`, zero
+       replication slots. A daily dump means up to 24h of loss. Turning on WAL
+       archiving needs a Postgres restart (tenant-facing) and a repository to manage
+       — deliberately deferred until "we have a verified restorable dump" was true,
+       which it now is.
+  Also NOT done, and explicitly left alone: **five orphan schemas** (`acme`,
+  `cyberdyne`, `cyberdynetwo`, `skynet`, `wayne`, 1752 kB total) have no row in
+  `public.tenants_tenant` — leftovers from deleted demo tenants whose schemas were
+  never dropped. They are dumped and restored along with everything else. Harmless,
+  but do not be surprised by 14 schemas for 8 tenants + public.
 - **Secrets in plaintext — CLOSED 2026-08-02 (Phase 2 step 3).** The DB password is
   rotated and no longer appears in any tracked file. Remaining, accepted, NOT closed:
   the credential still lands in plaintext on disk in two gitignored 0600 files

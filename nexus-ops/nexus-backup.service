@@ -1,0 +1,30 @@
+[Unit]
+Description=NEXUS backup (pg_dump nexus_core + env secrets, local + off-box to R2)
+Documentation=file:/home/orcab/nexus/nexus-ops/backup-nexus.sh
+# Postgres runs as a DOCKER container, not a pod and not a host service, so the
+# dependency is on docker rather than on postgresql.service (which does not exist).
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=orcab
+Group=orcab
+
+# Runs as orcab, who is in the `docker` group — that is what lets pg_dump reach
+# the container without sudo. Do NOT "harden" this to User=root: root is not in
+# the docker group here and the paths below are all orcab-owned.
+ExecStart=/home/orcab/nexus/nexus-ops/backup-nexus.sh
+
+# rclone lives in the user's ~/.local/bin (installed without sudo), and systemd
+# units do NOT inherit the shell environment — hard rule #5. Spell out the PATH
+# or the off-box step silently degrades to "R2 not configured".
+Environment=PATH=/home/orcab/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HOME=/home/orcab
+
+# The script is fail-fast (set -Eeuo pipefail) and exits non-zero on any error,
+# so a failed backup shows up as a failed unit rather than a silent no-op.
+TimeoutStartSec=1800
+
+[Install]
+WantedBy=multi-user.target

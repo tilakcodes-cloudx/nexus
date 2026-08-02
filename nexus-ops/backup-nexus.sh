@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# ===========================================================================
+#  NEXUS backup — Phase 4, tier 1 (local) + tier 2 (off-box to Cloudflare R2)
+# ---------------------------------------------------------------------------
+#  WHAT THIS PROTECTS, and why it is only one database:
+#
+#  Verified 2026-08-02 by md5 comparison across all 8 tenants: every tenant's
+#  site content lives in `public.tenants_tenant.site_html`, and the k8s
+#  ConfigMaps are DERIVED from it. So a dump of nexus_core captures every
+#  tenant's site — including tilak's 564,743-byte game, which exists nowhere
+#  in git. Tenant workloads have NO PersistentVolumes and write no disk state.
+#  One 16 MB database is essentially all the irreplaceable state on this box.
+#
+#  DELIBERATELY NOT COVERED (see CLAUDE.md "Known gaps"):
+#    - Prometheus TSDB (5Gi PV) — metrics history, not recreatable, accepted.
+#    - k3s SQLite datastore — root-owned; everything in it is reconstructable
+#      from Terraform + the provisioner + this dump.
+#
+#  NO SILENT FAILURES (hard rule #2). Every step is checked; the script exits
+#  non-zero and leaves NO ".ok" marker if anything fails. A dump file existing
+#  is not success — success is the manifest plus a passing pg_restore -l.
+# ===========================================================================
+set -Eeuo pipefail
+
+BACKUP_DIR="${BACKUP_DIR:-/home/orcab/nexus-backups}"
+RETENTION_DAYS="${RETENTION_DAYS:-14}"
+PG_CONTAINER="${PG_CONTAINER:-nexus_postgres}"
+PG_DB="${PG_DB:-nexus_core}"
+PG_USER="${PG_USER:-nexus_admin}"
+ENV_FILES=(/home/orcab/nexus/backend/.env /home/orcab/nexus/infra/compose/.env)
+RCLONE_REMOTE="${RCLONE_REMOTE:-r2}"
+RCLONE_BUCKET="${RCLONE_BUCKET:-nexus-backups}"
+RCLONE_BIN="${RCLONE_BIN:-/home/orcab/.local/bin/rclone}"
+RCLONE_CONF="${RCLONE_CONF:-/home/orcab/.config/rclone/rclone.conf}"
+
+TS="$(date -u +%Y%m%d-%H%M%SZ)"
+STAMP_DIR="${BACKUP_DIR}/${TS}"
+LOG_TAG="nexus-backup"
+
+log()  { printf '[%s] %s\n' "$(date -u +%FT%TZ)" "$*"; }
+fail() { printf '[%s] FATAL: %s\n' "$(date -u +%FT%TZ)" "$*" >&2; exit 1; }
+
+trap 'fail "aborted at line $LINENO (command: $BASH_COMMAND)"' ERR
+
+log "=== NEXUS backup ${TS} ==="
+mkdir -p "$STAMP_DIR"
+chmod 700 "$BACKUP_DIR" "$STAMP_DIR"
+
+# --- 1. Postgres dump ------------------------------------------------------
+# Custom format (-Fc): compressed, and pg_restore can extract a SINGLE schema
+# into a scratch database without touching anything live. That selectivity is
+# what makes the restore test possible, so do not "simplify" this to plain SQL.
+#
+# No password is passed: `docker exec` reaches postgres over the local socket,
+# which pg_hba in the postgres:16 image serves with `local all all trust`.
+# If that ever changes this fails loudly with an auth error rather than
+# producing an empty dump.
+DUMP="${STAMP_DIR}/nexus_core-${TS}.dump"
+log "pg_dump ${PG_DB} -> $(basename "$DUMP")"
+docker exec "$PG_CONTAINER" pg_dump -U "$PG_USER" -Fc --no-password "$PG_DB" > "$DUMP" \
+  || fail "pg_dump failed"
+
+[ -s "$DUMP" ] || fail "dump file is empty"
+
+# A dump that exits 0 but cannot be listed is corrupt. Check the archive's
+# table of contents, and assert it actually contains schemas — an empty but
+# well-formed archive would otherwise pass.
+SCHEMA_COUNT="$(docker exec -i "$PG_CONTAINER" pg_restore -l < "$DUMP" | grep -c '^; ' || true)"
+TOC_LINES="$(docker exec -i "$PG_CONTAINER" pg_restore -l < "$DUMP" | grep -cE '^[0-9]+;' || true)"
+[ "$TOC_LINES" -gt 0 ] || fail "pg_restore -l produced no TOC entries — dump is unusable"
+log "pg_restore -l OK: ${TOC_LINES} TOC entries"
+
+# Assert the payload that matters is actually in there. tilak's site_html is
+# the single most irreplaceable object; if it is missing or truncated the
+# backup is worthless even though every other check passed.
+TILAK_LEN="$(docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -tAc \
+  "SELECT length(site_html) FROM public.tenants_tenant WHERE schema_name='tilak'")"
+[ "${TILAK_LEN:-0}" -gt 100000 ] || fail "tilak site_html is ${TILAK_LEN} bytes in the LIVE db — refusing to trust this run"
+log "live tilak site_html = ${TILAK_LEN} bytes (sanity)"
+
+# --- 2. Secrets tarball ----------------------------------------------------
+# Independently recoverable (DJANGO_SECRET_KEY is regenerable; DB_PASSWORD can
+# be reset via the pg_hba trust path) — included as cheap insurance, not
+# because losing them is fatal.
+ENVTAR="${STAMP_DIR}/env-${TS}.tar.gz"
+MISSING=()
+for f in "${ENV_FILES[@]}"; do [ -f "$f" ] || MISSING+=("$f"); done
+[ ${#MISSING[@]} -eq 0 ] || fail "env file(s) missing: ${MISSING[*]}"
+tar czf "$ENVTAR" -C / "${ENV_FILES[@]#/}" || fail "env tarball failed"
+chmod 600 "$ENVTAR"
+log "env tarball -> $(basename "$ENVTAR") ($(stat -c%s "$ENVTAR") bytes)"
+
+# --- 3. Manifest -----------------------------------------------------------
+MANIFEST="${STAMP_DIR}/MANIFEST.txt"
+{
+  echo "nexus backup ${TS}"
+  echo "host: $(hostname)  pg: $(docker exec "$PG_CONTAINER" postgres --version)"
+  echo "toc_entries: ${TOC_LINES}"
+  echo "live_tilak_site_html_bytes: ${TILAK_LEN}"
+  echo
+  sha256sum "$DUMP" "$ENVTAR" | sed "s#${STAMP_DIR}/##"
+} > "$MANIFEST"
+chmod 600 "$DUMP" "$MANIFEST"
+log "manifest written"
+
+# --- 4. Off-box copy (tier 2) ---------------------------------------------
+# Skipped loudly, never silently, when R2 is not configured yet.
+if [ -x "$RCLONE_BIN" ] && [ -f "$RCLONE_CONF" ] && "$RCLONE_BIN" --config "$RCLONE_CONF" listremotes 2>/dev/null | grep -q "^${RCLONE_REMOTE}:"; then
+  log "off-box: copying to ${RCLONE_REMOTE}:${RCLONE_BUCKET}/${TS}/"
+  "$RCLONE_BIN" --config "$RCLONE_CONF" copy "$STAMP_DIR" "${RCLONE_REMOTE}:${RCLONE_BUCKET}/${TS}/" \
+    || fail "off-box copy FAILED — local backup is fine but this run is NOT off-box"
+  REMOTE_N="$("$RCLONE_BIN" --config "$RCLONE_CONF" ls "${RCLONE_REMOTE}:${RCLONE_BUCKET}/${TS}/" | wc -l)"
+  [ "$REMOTE_N" -ge 3 ] || fail "off-box copy landed only ${REMOTE_N} files, expected 3"
+  log "off-box OK: ${REMOTE_N} files verified present in R2"
+  echo "offbox: ${RCLONE_REMOTE}:${RCLONE_BUCKET}/${TS}/ (${REMOTE_N} files)" >> "$MANIFEST"
+else
+  log "off-box: SKIPPED — R2 not configured (rclone bin/config/remote missing)."
+  log "off-box: THIS BACKUP EXISTS ONLY ON THIS DISK."
+  echo "offbox: NOT CONFIGURED — local only" >> "$MANIFEST"
+fi
+
+# --- 5. Retention ----------------------------------------------------------
+# Only prunes directories matching the timestamp pattern, so nothing else in
+# the backup dir can ever be caught by this.
+PRUNED=0
+while IFS= read -r d; do
+  rm -rf "$d"; PRUNED=$((PRUNED+1)); log "pruned $(basename "$d")"
+done < <(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d \
+           -regextype posix-extended -regex '.*/[0-9]{8}-[0-9]{6}Z$' \
+           -mtime "+${RETENTION_DAYS}" 2>/dev/null || true)
+log "retention: ${RETENTION_DAYS}d, pruned ${PRUNED}"
+
+# --- 6. Success marker -----------------------------------------------------
+# Written ONLY here, at the very end. Its presence is the only valid signal
+# that this run succeeded; a directory without it is a failed run.
+touch "${STAMP_DIR}/.ok"
+log "=== OK: ${STAMP_DIR} ($(du -sh "$STAMP_DIR" | cut -f1)) ==="

@@ -1,0 +1,19 @@
+[Unit]
+Description=NEXUS backup timer (daily)
+Documentation=file:/home/orcab/nexus/nexus-ops/backup-nexus.sh
+
+[Timer]
+OnCalendar=daily
+# 02:00 local, with jitter so it is not competing with anything else on the hour.
+OnCalendar=*-*-* 02:00:00
+RandomizedDelaySec=900
+
+# LOAD-BEARING ON THIS BOX. This is a laptop that gets lid-closed and
+# power-keyed off by hand — 10 of 14 observed boots ended on "Power key pressed
+# short", 4 on "Lid closed". Without Persistent=true a machine that is asleep or
+# off at 02:00 simply MISSES the backup and nothing says so. With it, the run
+# fires shortly after the next boot instead.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
