@@ -5,11 +5,14 @@ Phase 1 done. **Isolation rollout DONE — all seven tenants now carry a Network
 a ResourceQuota, all codified in Terraform, all probe-verified.** ssmrv's stuck rollout is
 resolved (root cause + fix recorded under Recently completed) and ssmrv now serves its own
 content instead of the stock nginx page.
-NEXT (closes Phase 6): prove the CI/CD security gates actually fail a build — push a branch
-carrying a deliberate Checkov/Trivy finding, confirm the pipeline goes red, revert. That
-verification is the last thing Phase 6 owes. Then Phase 2 (Secrets).
-Also pending: restart nexus-backend to pick up the surge fix (see "surge load generator"
-under Recently completed) and run one real surge to confirm pods are admitted.
+**Phase 6 is DONE — both halves.** The CI gates are proven to fail a build on a real
+finding (see "CI security gates" below); main runs green at 30 passed / 0 failed.
+NEXT: Phase 2 — Secrets management. Rotate DJANGO_SECRET_KEY, tighten ALLOWED_HOSTS (and
+patch nexus-ops/fix-ip.sh in the SAME change, or it silently restores the wildcard), and
+move DB creds + the docker-compose POSTGRES_PASSWORD into k8s Secrets.
+Carried forward from Phase 6, deliberately not done: the GitOps apply path is parked
+behind `GITOPS_CLUSTER_ACCESS` pending a remote backend, a self-hosted runner and a
+KUBECONFIG secret — details below. Do not enable it by flipping the flag alone.
 
 ## What this is
 NEXUS is a self-hosted, multi-tenant cloud platform ("the AWS experience on your own
@@ -137,12 +140,9 @@ Terraform state — reconcile when it happens.
 5. File/media storage — writable per-tenant volume (also solves large media like videos).
 6. Isolation + CI/CD security gates — NetworkPolicy+quotas for all tenants (canary on demo2
    first), verify SAST/SCA/IaC scanning fail builds on findings.
-   Scope: isolation half DONE 2026-08-02 — all seven tenants have both controls, codified
-   in Terraform and probe-verified. See "Isolation phase" below.
-   REMAINING, and the only thing Phase 6 still owes: the CI/CD half exists (Checkov + Trivy
-   gates, committed 9e0b26e) but has NOT been proven to fail a build on a real finding.
-   Prove it by pushing a branch with a deliberate finding, watching the pipeline go red,
-   then reverting.
+   Scope: **DONE 2026-08-02, both halves.** Isolation: all seven tenants have both
+   controls, codified in Terraform and probe-verified (see "Isolation phase" below).
+   CI/CD gates: proven to fail a build on a real finding (see "CI security gates" below).
    RISK — Traefik selector stability: the NetworkPolicy Traefik exception matches label
    `app.kubernetes.io/name=traefik`, which is Helm-assigned (chart traefik-40.1.3). A Helm
    upgrade that relabels Traefik would silently 502 every tenant carrying this policy —
@@ -216,7 +216,65 @@ has no `--requests`/`--limits` flags, so the resources must go through `--overri
 Service IPs: tilak 10.43.254.95, chaitanya 10.43.87.16, umbrella 10.43.171.206,
 testing 10.43.209.107, jb 10.43.83.75, ssmrv 10.43.8.103, demo2 10.43.65.54.
 
+## CI security gates — PROVEN 2026-08-02
+The gates block a bad change. Demonstrated as a controlled experiment, not an assertion:
+
+| run | ref | Checkov | verdict |
+|-----|-----|---------|---------|
+| 4 | main, clean            | 30 passed / 0 failed | **success** |
+| 5 | PR #1, privileged container | 27 passed / 3 failed | **failure** at Security Scan |
+
+Run 5 added `privileged = true` + `allow_privilege_escalation = true` to the tenant
+deployment. Checkov failed it on CKV_K8S_16, CKV_K8S_20 and CKV_K8S_22; Plan and Apply
+were skipped. **Validate passed in both runs**, which is the point — the change was valid
+Terraform, so it was the security gate that stopped it, not a syntax error. PR #1 was
+closed and the branch deleted; main is back to 30/0.
+
+Reproduce either side locally with the exact image CI uses — no push needed:
+    docker run --rm -v "$PWD:/src" -w /src ghcr.io/bridgecrewio/checkov:3.3.8 \
+      -d terraform/ --framework terraform --quiet --compact
+    docker run --rm -v "$PWD:/src" -w /src aquasec/trivy:latest \
+      config terraform/ --severity CRITICAL,HIGH --exit-code 1
+
+### What had to be fixed to get there
+The pipeline had **never been green** — it failed on every run since it was written, so
+the gate's signal was meaningless and the Apply job had never once executed.
+- Four real Checkov findings on `tenant_app["ssmrv"]`, all now remediated: read-only root
+  filesystem (with memory-backed emptyDirs at /tmp and /var/cache/nginx — the only paths
+  nginx-unprivileged writes), `imagePullPolicy: Always`, and the image pinned by digest.
+- The digest must be spelled out **literally in terraform.tfvars**, not left to the
+  `optional()` default in variables.tf. Checkov cannot resolve a default through a
+  `for_each` over a map variable and still sees a blank image. Useful side effect: a
+  tenant added without an explicit image now fails the scan.
+- The SARIF upload step had no `continue-on-error`, so its failure (code scanning needs
+  GitHub Advanced Security, which this private repo lacks) aborted the job and **skipped
+  both Trivy steps** — a missing licence was silently switching off two real gates.
+
+### GitOps apply path is parked, and why (do not "fix" by flipping the flag)
+`plan` and `apply` are gated behind repo variable `GITOPS_CLUSTER_ACCESS`. Three real
+prerequisites are missing, all verified 2026-08-02:
+1. **State** — `backend "local"` and `*.tfstate` is gitignored, so a runner starts EMPTY
+   and `apply -auto-approve` would try to CREATE the seven live tenants. Needs a remote
+   backend.
+2. **Reachability** — the k3s API server is `https://127.0.0.1:6443`. No hosted runner can
+   reach it. Needs a self-hosted runner on the node.
+3. **Credentials** — `secrets.KUBECONFIG` does not exist (the repo has zero secrets), so
+   the step writes an empty kubeconfig.
+Also: the `production` environment has **no protection rules** — add a required reviewer
+before enabling, or `-auto-approve` runs unattended against live tenants.
+Until then, every apply is run by a human from the node. That is the honest delivery model.
+
 ## Recently completed
+- **ssmrv hardened to clear the IaC gate (2026-08-02).** Its container now runs with a
+  read-only root filesystem, `imagePullPolicy: Always`, and a digest-pinned image, with
+  16Mi memory-backed emptyDirs at /tmp and /var/cache/nginx. Note for future edits: the
+  pod-level `securityContext` (runAsUser 101) plus a sealed rootfs means any container
+  added to this deployment must be unprivileged AND must not write outside those two
+  paths. Details and rationale under "CI security gates".
+  Verified by:
+    kubectl exec -n tenant-ssmrv <pod> -- touch /etc/probe  -> Read-only file system
+    kubectl exec -n tenant-ssmrv <pod> -- touch /tmp/probe  -> writable
+    curl -H "Host: ssmrv.orcanexus.online" http://10.43.240.242/ -> SSMRV content, 200
 - **ssmrv stuck rollout — RESOLVED 2026-08-02, and ssmrv now serves its own content.**
   Root cause: the Terraform-owned Deployment had picked up a SECOND container from the
   Django provisioner (`ssmrv-app`, `nginx:alpine`, port 80, mounting the `ssmrv-site`
