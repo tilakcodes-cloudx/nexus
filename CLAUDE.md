@@ -33,18 +33,11 @@ Still open, low priority — known and accepted, none of them block Phase 2:
 - **Surge `ok:false` branch unexercised.** The "Job created, zero pods admitted" path in
   backend/infra/views.py is written but never triggered — forcing it needs a namespace
   filled to its 15-pod ceiling first.
-- **Leftover probe pods.** 11 Completed probe pods from the isolation verification are
-  still parked in the cluster: np3, np-d2, np-d3, np-d4, np-md (tenant-demo2); np-ms,
-  np-s3 (tenant-ssmrv); np2, np-mx, np-x2, np-x4 (tenant-tilak). Terminal pods don't count
-  against the quotas, so they cost nothing — just clutter. Delete when convenient.
 
-NEXT: **Phase 2 — Secrets management**, in this order:
-1. **Rotate DJANGO_SECRET_KEY first.** This WILL sign out every logged-in user —
-   SIMPLE_JWT sets no SIGNING_KEY, so this key signs every tenant's access/refresh tokens.
-   Do it deliberately at the START of a session, never mid-flight. Use
-   backend/verify_secretkey.sh to prove the invalidation actually happened. Careful:
-   backend/.env also holds an unrelated older `SECRET_KEY` with a DIFFERENT value — do not
-   point settings.py at that name.
+**Phase 2 is IN PROGRESS — step 1 of 3 is DONE.** DJANGO_SECRET_KEY was rotated
+2026-08-02 and every JWT in circulation was invalidated (details under Recently completed).
+
+NEXT: **Phase 2 — Secrets management**, remaining steps:
 2. **Tighten ALLOWED_HOSTS and patch nexus-ops/fix-ip.sh in the SAME change.** fix-ip.sh's
    section-2 `re.sub` rewrites the whole line back to a literal ending in `'*'` — it is not
    an append — so the next network change silently restores the wildcard and prints
@@ -128,25 +121,31 @@ Terraform state — reconcile when it happens.
 
 ## Known issues — scheduled work (do NOT fix mid-sprint; slotted into phases)
 - **Secrets in plaintext:** DB creds in env/config. → Phase 2.
-- **Django SECRET_KEY was committed to git history** (private repo); moved to env var,
-  rotation pending in Secrets phase — rotation will invalidate all sessions/JWTs.
-  Detail: the key was hardcoded in settings.py:14 and pushed in commit a4580fb (Phase 1),
-  so it is still readable in history. It now reads `os.getenv('DJANGO_SECRET_KEY')` from
-  the gitignored backend/.env, same value, so nothing was signed out. NOTE: .env also holds
-  an unrelated older `SECRET_KEY` with a DIFFERENT value — do not switch settings.py to that
-  name, it would silently rotate the key. SIMPLE_JWT sets no SIGNING_KEY, so this key signs
-  every tenant's access/refresh tokens. → rotate in Secrets phase.
+- **Django SECRET_KEY was committed to git history — NEUTRALISED 2026-08-02 by rotation.**
+  The key was hardcoded in settings.py:14 and pushed in commit a4580fb (Phase 1), so the
+  OLD value is still readable in git history forever. That value is now dead: it was
+  rotated out on 2026-08-02, so what history exposes no longer signs anything. The live
+  key lives only in the gitignored backend/.env. NOTE: .env still holds an unrelated older
+  `SECRET_KEY` with a DIFFERENT value — do not switch settings.py to that name, it would
+  silently rotate the key again. SIMPLE_JWT sets no SIGNING_KEY, so this key signs every
+  tenant's access/refresh tokens. History rewrite was NOT done and is not needed.
 - **ALLOWED_HOSTS contains a `'*'` wildcard** (settings.py, committed in 4c32d93). This
   disables Django's host-header validation entirely, which opens the door to host-header
   poisoning — cache poisoning and password-reset links pointing at an attacker's domain.
   Currently masked by the platform being reachable only via Traefik/Cloudflare Tunnel, but
   it is not a real control. Tighten to explicit hosts (nexus.local, .nexus.local,
   .orcanexus.online, 192.168.31.100, localhost, 127.0.0.1) → before/during Secrets phase.
-- **backend/verify_secretkey.sh** — kept, and its section-2 bug is fixed. It used
-  `curl -o` into /tmp; when that path was unwritable curl aborted with a write error and
-  reported HTTP 000, which read as "service down" while the service was healthy. Now
-  captures responses in-memory, no temp files. Reusable in the Secrets phase to prove a
-  key rotation did (or did not) invalidate sessions. Low priority.
+- **backend/verify_secretkey.sh proves CONTINUITY, not ROTATION — do not trust it for a
+  rotation.** Its section 3 mints a token with the CURRENTLY-loaded key and presents it to
+  a server running that same key, so after a rotation it mints with the NEW key, gets a
+  200, and prints ">>> signature accepted — key is UNCHANGED". It reports a successful
+  rotation as a failed one. It was written for the env-var move, where continuity was the
+  goal. To prove a rotation you must capture a token signed with the OLD key BEFORE
+  restarting, then present that saved token after (see the 2026-08-02 rotation under
+  Recently completed). Its earlier `curl -o /tmp` bug is fixed — responses are captured
+  in-memory, so the bogus "HTTP 000 = service down" reading is gone. Sections 1, 2 and 4
+  (service state, auth endpoint serving, log errors) are still fine as-is.
+  → rewrite into a rotation-aware script when convenient. Low priority.
 - **nexus-ops/fix-ip.sh reverts the ALLOWED_HOSTS fix.** Its section-2 Python block does a
   full-line `re.sub` on ALLOWED_HOSTS and writes a literal ending in `'*'` — it is not an
   append. So once ALLOWED_HOSTS is tightened, the next run of fix-ip.sh (i.e. the next
@@ -305,6 +304,37 @@ before enabling, or `-auto-approve` runs unattended against live tenants.
 Until then, every apply is run by a human from the node. That is the honest delivery model.
 
 ## Recently completed
+- **DJANGO_SECRET_KEY rotated (2026-08-02) — Phase 2 step 1 of 3.** Every JWT in
+  circulation was invalidated; all users across all seven tenants were signed out and had
+  to log in again. Backup at `backend/.env.bak-20260802-123512` (holds the dead old key).
+  Old key sha256[:12] `0a19e034c85e` (66 chars) -> new `93f76964efac` (64 chars).
+  Only the `DJANGO_SECRET_KEY=` line in backend/.env changed — settings.py was NOT edited,
+  the unrelated `SECRET_KEY=` line was left alone, and the patch script asserted both
+  before writing. The systemd unit declares no EnvironmentFile; `load_dotenv()` plus
+  `WorkingDirectory=/home/orcab/nexus/backend` is what loads .env, so edit + restart is
+  sufficient and no unit change was needed.
+  Generated with `secrets.token_urlsafe(48)`, NOT Django's `get_random_secret_key()` — the
+  latter's charset includes `#`, which python-dotenv can read as a comment and truncate.
+  Use token_urlsafe for any future rotation.
+  Blast radius, verified rather than assumed: settings.py:19 is the ONLY consumer in the
+  repo (no Dockerfile, k8s manifest or Terraform file carries it). SESSION_ENGINE is
+  `backends.db`, so the session cookie is an opaque key and Django admin sessions SURVIVE
+  a rotation — the sign-out is JWT-only. No `token_blacklist` app, so no DB cleanup.
+  Outstanding password-reset links break (`PasswordResetTokenGenerator` is key-derived).
+  Frontend `lib/api.js:20` turns any 401 into `logout()`, so users get bounced to login.
+  Verified by (all four, in this order — check 1 is the real proof):
+    # BEFORE restart: mint a token with the old key, confirm accepted
+    curl -H "Authorization: Bearer $OLD" localhost:8000/api/auth/whoami/  -> 200 "Orca"
+    # AFTER restart (ActiveEnterTimestamp 12:52:01 > .env mtime 12:38:12):
+    same saved token                        -> 401 token_not_valid  <- PROOF
+    POST /api/auth/login/ (real creds)      -> 200, new refresh+access pair
+    that fresh access token on /whoami/     -> 200
+    loaded key sha256[:12]                  -> 93f76964efac (MATCH)
+  Note the fingerprint check runs in a separate process reading .env, so it proves what is
+  on DISK; only the rejected old token proves the RUNNING process rotated.
+  Check 2 needed real credentials, so a throwaway user `__rotcheck_tmp__` was created, used
+  for one HTTP login, and deleted — user count back to 3 (ids 1 Orca, 2 tilak, 4 demo2user).
+  Platform sanity after rotation: tilak/ssmrv/demo2 all 200 via Traefik, frontend 200.
 - **ssmrv hardened to clear the IaC gate (2026-08-02).** Its container now runs with a
   read-only root filesystem, `imagePullPolicy: Always`, and a digest-pinned image, with
   16Mi memory-backed emptyDirs at /tmp and /var/cache/nginx. Note for future edits: the
