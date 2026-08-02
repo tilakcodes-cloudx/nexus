@@ -39,9 +39,12 @@ tfplan
 *.tfplan
 crash.log
 
-# Editor / working backups made before surgical edits
+# Editor / working backups made before surgical edits.
+# *.bak-* catches the timestamped form (main.tf.bak-20260802-064052) that the
+# other two patterns miss — hard rule #1 produces one of these on every edit.
 *.bak
 *.bak[0-9]
+*.bak-*
 *.orig
 *.rej
 

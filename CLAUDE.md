@@ -1,12 +1,15 @@
 # NEXUS — Project Context for Claude Code
 
 ## STOPPED HERE (2026-08-02)
-Phase 1 done. Isolation phase: demo2 is now DONE — quota added, netpol+quota codified in
-Terraform, both probes re-verified, committed.
-NEXT: ssmrv has a stuck rollout (ReplicaSet ssmrv-app-576b6bbdd, CrashLoopBackOff) that
-must be resolved before the rollout continues — see "ssmrv stuck rollout" below. Then roll
-NetworkPolicy+quota to the remaining 5 (tilak, chaitanya, umbrella, testing, jb), canary
-one at a time.
+Phase 1 done. **Isolation rollout DONE — all seven tenants now carry a NetworkPolicy and
+a ResourceQuota, all codified in Terraform, all probe-verified.** ssmrv's stuck rollout is
+resolved (root cause + fix recorded under Recently completed) and ssmrv now serves its own
+content instead of the stock nginx page.
+NEXT (closes Phase 6): prove the CI/CD security gates actually fail a build — push a branch
+carrying a deliberate Checkov/Trivy finding, confirm the pipeline goes red, revert. That
+verification is the last thing Phase 6 owes. Then Phase 2 (Secrets).
+Also pending: restart nexus-backend to pick up the surge fix (see "surge load generator"
+under Recently completed) and run one real surge to confirm pods are admitted.
 
 ## What this is
 NEXUS is a self-hosted, multi-tenant cloud platform ("the AWS experience on your own
@@ -110,9 +113,21 @@ Terraform state — reconcile when it happens.
 - **docker-compose POSTGRES_PASSWORD in plaintext** — `infra/compose/docker-compose.yml`
   carries `POSTGRES_PASSWORD: changeme_dev_only` in the clear. Committed as-is in d9b0a44.
   Rotate into a k8s Secret / env indirection with the other creds. → Phase 2.
-- **ssmrv serves stock nginx** — no tenant content was ever deployed to it, so the
-  reachable site is the default nginx welcome page. Cosmetic only; isolation and routing
-  are correct. Low priority.
+- **Redeploying ssmrv through the Django/platform path re-wedges it.** ssmrv's workload is
+  Terraform-owned, but `k8s_provisioner.py` patches the same Deployment and adds its own
+  container (`{schema}-app`, `nginx:alpine`, port 80). That container cannot run under the
+  Terraform pod-level `securityContext` (runAsUser 101) and CrashLoopBackOffs, wedging the
+  rollout — exactly what happened 2026-07-30..08-02. Until the dual-path convergence phase,
+  **ssmrv must be redeployed via Terraform only.** Any tenant later imported into
+  `var.tenants` inherits the same trap. Recovery is `terraform plan`/`apply` — Terraform
+  reconciles the container list back to one.
+- **Quotas reject pods that declare no resources — check any new pod spec.** Every tenant
+  namespace now has a ResourceQuota setting `requests.*`, so Kubernetes Forbids any pod
+  without requests AND limits for both cpu and memory. This already bit the surge load
+  generator (fixed) and the isolation probe pods (documented workaround in the Isolation
+  phase section). Anything new that creates pods in a tenant namespace must declare
+  resources or it will be silently rejected — the parent object is created fine, only the
+  pod is refused.
 
 ## Build plan (phases — do in order, verify each before next)
 1. Observability — Prometheus + Grafana, per-tenant dashboards. (DONE — see Recently completed)
@@ -122,20 +137,19 @@ Terraform state — reconcile when it happens.
 5. File/media storage — writable per-tenant volume (also solves large media like videos).
 6. Isolation + CI/CD security gates — NetworkPolicy+quotas for all tenants (canary on demo2
    first), verify SAST/SCA/IaC scanning fail builds on findings.
-   Scope: IN PROGRESS — see "Isolation phase" below for exact state. ssmrv is done, proven
-   and Terraform-managed; demo2 has a verified NetworkPolicy but imperative-only and no
-   quota; the remaining 5 tenants (tilak, chaitanya, umbrella, testing, jb) have NEITHER — any
-   one can starve the node, cross-tenant traffic isn't blocked. This is rollout work, not
-   an open question: copy the proven ssmrv spec from main.tf, which already carries the
-   Traefik exception.
-   The CI/CD half now exists (Checkov + Trivy gates, committed 9e0b26e) but has NOT yet
-   been proven to fail a build on a real finding — that verification is still owed.
+   Scope: isolation half DONE 2026-08-02 — all seven tenants have both controls, codified
+   in Terraform and probe-verified. See "Isolation phase" below.
+   REMAINING, and the only thing Phase 6 still owes: the CI/CD half exists (Checkov + Trivy
+   gates, committed 9e0b26e) but has NOT been proven to fail a build on a real finding.
+   Prove it by pushing a branch with a deliberate finding, watching the pipeline go red,
+   then reverting.
    RISK — Traefik selector stability: the NetworkPolicy Traefik exception matches label
    `app.kubernetes.io/name=traefik`, which is Helm-assigned (chart traefik-40.1.3). A Helm
    upgrade that relabels Traefik would silently 502 every tenant carrying this policy —
    silently, because the policy stays valid and the pods stay healthy; only the match
-   stops matching. Consider a more stable selector during the Phase 6 rollout, and re-run
-   the reachability probe after any Traefik chart upgrade.
+   stops matching. This now applies to ALL SEVEN tenants, not a subset: a relabel takes the
+   whole platform down. A more stable selector is worth doing, and the reachability probe
+   must be re-run after any Traefik chart upgrade.
 7. Front-end polish to production/premium tier.
 (Deferred, own phase: converge dual provisioning path onto Terraform.)
 
@@ -144,18 +158,18 @@ A capability counts only if it can be proven from a terminal. After each change,
 exact command that confirms it works (kubectl get, curl, psql \dn, etc.). A phase is done when
 verified, not when it looks done.
 
-## Isolation phase — IN PROGRESS
-Rolling NetworkPolicy + ResourceQuota to every tenant. Exact state as of 2026-08-02:
+## Isolation phase — ROLLOUT COMPLETE (2026-08-02)
+NetworkPolicy + ResourceQuota are live on every tenant. Exact state as of 2026-08-02:
 
 | tenant     | NetworkPolicy | ResourceQuota | codified in Terraform |
 |------------|---------------|---------------|-----------------------|
-| ssmrv      | yes, proven   | yes           | yes                   |
+| ssmrv      | yes, proven   | yes, proven   | yes                   |
 | demo2      | yes, proven   | yes, proven   | yes                   |
-| tilak      | no            | no            | no                    |
-| chaitanya  | no            | no            | no                    |
-| umbrella   | no            | no            | no                    |
-| testing    | no            | no            | no                    |
-| jb         | no            | no            | no                    |
+| tilak      | yes, proven   | yes, proven   | yes                   |
+| chaitanya  | yes, proven   | yes, proven   | yes                   |
+| umbrella   | yes, proven   | yes, proven   | yes                   |
+| testing    | yes, proven   | yes, proven   | yes                   |
+| jb         | yes, proven   | yes, proven   | yes                   |
 
 **demo2 (canary) — DONE 2026-08-02.** Both controls are live, codified and proven.
 `demo2-quota` was created by Terraform; `demo2-deny-cross-tenant` was imported so state
@@ -175,24 +189,71 @@ workload.
   would be blocked. Not hit in practice (demo2 sits at 2), and it matches ssmrv's proven
   sizing, so it was kept for consistency — revisit if any tenant actually runs near max.
 
-NEXT, in order: (1) resolve ssmrv's stuck rollout — see below, (2) roll netpol+quota to
-the remaining 5 tenants (tilak, chaitanya, umbrella, testing, jb), canarying one at a
-time and re-running both probes per tenant.
-
-### ssmrv stuck rollout (open, 2026-08-02 — do not touch without confirmation)
-`kubernetes_deployment.tenant_app["ssmrv"]` is Terraform-managed and its current pod spec
-has TWO containers (`ssmrv-app` + `app`). The new ReplicaSet `ssmrv-app-576b6bbdd` cannot
-come up (1/2, CrashLoopBackOff, 25+ restarts, ~3d). The rollout is wedged, which is why
-the OLD ReplicaSet `ssmrv-app-58c79f7656` still holds the two healthy 1/1 pods actually
-serving the site. ssmrv is reachable ONLY because that stale ReplicaSet survives — the
-deployment's declared spec cannot currently produce a working pod.
+**The five remaining tenants were rolled 2026-08-02**, one at a time in the order
+chaitanya → umbrella → testing → jb → tilak (tilak last: it carries the /my-site demo
+login and the live game). Each was added to `isolation_only_tenants` in terraform.tfvars,
+planned to a saved plan (exactly `2 to add` each time), applied, and both probes re-run
+before starting the next. All seven pass. `terraform plan` is clean — state matches the
+cluster.
 
 Verification probes (per tenant, both must pass):
-    curl -H "Host: <t>.orcanexus.online" http://10.43.240.242/            -> expect 200
-    kubectl run probe -n tenant-<other> --image=curlimages/curl --rm -it -- \
-      curl -m 6 http://<t-svc-ip>/                                        -> expect 000
+    curl -s -o /dev/null -w '%{http_code}\n' \
+      -H "Host: <t>.orcanexus.online" http://10.43.240.242/              -> expect 200
+    probe pod in tenant-<other> -> http://<t-svc-ip>/                    -> expect 000
+
+IMPORTANT — probe pods now need explicit resources. Every namespace has a quota that sets
+`requests.*`, and such a quota REJECTS any pod that declares none. A bare
+`kubectl run probe --image=curlimages/curl` is now Forbidden, and this kubectl (v1.36.2)
+has no `--requests`/`--limits` flags, so the resources must go through `--overrides`:
+
+    kubectl run np1 -n tenant-demo2 --restart=Never --image=curlimages/curl --overrides='
+    {"spec":{"containers":[{"name":"probe","image":"curlimages/curl",
+      "args":["-m","6","-s","-o","/dev/null","-w","%{http_code}\n","http://<ip>/"],
+      "resources":{"requests":{"cpu":"50m","memory":"64Mi"},
+                   "limits":{"cpu":"200m","memory":"128Mi"}}}]}}'
+    kubectl logs np1 -n tenant-demo2     # 000 = denied, 200 = policy did not take
+
+Service IPs: tilak 10.43.254.95, chaitanya 10.43.87.16, umbrella 10.43.171.206,
+testing 10.43.209.107, jb 10.43.83.75, ssmrv 10.43.8.103, demo2 10.43.65.54.
 
 ## Recently completed
+- **ssmrv stuck rollout — RESOLVED 2026-08-02, and ssmrv now serves its own content.**
+  Root cause: the Terraform-owned Deployment had picked up a SECOND container from the
+  Django provisioner (`ssmrv-app`, `nginx:alpine`, port 80, mounting the `ssmrv-site`
+  ConfigMap). `nginx:alpine` cannot run as uid 101 —
+  `[emerg] mkdir() "/var/cache/nginx/client_temp" failed (13: Permission denied)` — so
+  ReplicaSet `ssmrv-app-576b6bbdd` never went Ready (28 restarts, ~3d) and the site stayed
+  up only because the stale ReplicaSet `ssmrv-app-58c79f7656` survived.
+  Fix: rather than just reverting to the declared single-container spec (which would have
+  dropped the site mount and left ssmrv on the stock nginx page), `terraform/main.tf`
+  section 4 gained an OPTIONAL `site_configmap` per tenant — a `dynamic volume` +
+  `dynamic volume_mount` at /usr/share/nginx/html read-only, plus a `nexus/site-hash`
+  pod-template annotation derived from a `data "kubernetes_config_map"` read of the
+  ConfigMap, so a content change actually rolls pods. `ssmrv` sets
+  `site_configmap = "ssmrv-site"` in terraform.tfvars. Terraform reads that ConfigMap
+  rather than owning it — the content is still Django-written.
+  One apply produced one healthy container and closed the old "ssmrv serves stock nginx"
+  issue at the same time.
+  Verified by:
+    kubectl rollout status deploy/ssmrv-app -n tenant-ssmrv  -> successfully rolled out
+    kubectl get rs -n tenant-ssmrv        -> both old RSs at 0; new RS 2/2, 0 restarts
+    curl -H "Host: ssmrv.orcanexus.online" http://10.43.240.242/
+                                          -> "<h1>Welcome to SSMRV</h1>…", HTTP 200
+    probe from tenant-jb -> http://10.43.8.103/               -> HTTP 000 (denied)
+- **surge load generator fixed for quota'd namespaces (backend/infra/views.py).** The Job
+  its `/api/infra/surge` endpoint creates ran busybox containers with NO resource
+  requests, so once a namespace had a quota every load pod was Forbidden. The Job object
+  applied cleanly, so the endpoint returned `ok: True` for a surge that generated zero
+  traffic — precisely the "green over a failure" pattern in hard rule #2. Now each load
+  container declares requests 10m/16Mi and limits 100m/32Mi (10 of them fit alongside the
+  2 app pods inside the quota), and the endpoint polls the Job and returns `ok: False`
+  with the FailedCreate message if no pod actually starts.
+  Note the honest consequence: during a surge the namespace holds 12 of its 15 pod slots,
+  so the HPA can only scale 2 -> 5 while load is running. That is the quota working, not
+  a bug.
+  Verified by:
+    kubectl apply --dry-run=server -f <surge pod spec>  -> created (server dry run)
+    (bare pod with no resources in the same ns -> Forbidden: must specify limits.cpu ...)
 - **Phase 1 Observability — DONE.** kube-prometheus-stack running in the `monitoring` ns:
   Prometheus, Grafana, Alertmanager, kube-state-metrics, node-exporter, operator — all
   pods Running. Per-tenant Grafana dashboard landed in 4c32d93. metrics-server still
