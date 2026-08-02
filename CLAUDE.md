@@ -1,18 +1,58 @@
 # NEXUS — Project Context for Claude Code
 
 ## STOPPED HERE (2026-08-02)
-Phase 1 done. **Isolation rollout DONE — all seven tenants now carry a NetworkPolicy and
-a ResourceQuota, all codified in Terraform, all probe-verified.** ssmrv's stuck rollout is
-resolved (root cause + fix recorded under Recently completed) and ssmrv now serves its own
-content instead of the stock nginx page.
-**Phase 6 is DONE — both halves.** The CI gates are proven to fail a build on a real
-finding (see "CI security gates" below); main runs green at 30 passed / 0 failed.
-NEXT: Phase 2 — Secrets management. Rotate DJANGO_SECRET_KEY, tighten ALLOWED_HOSTS (and
-patch nexus-ops/fix-ip.sh in the SAME change, or it silently restores the wildcard), and
-move DB creds + the docker-compose POSTGRES_PASSWORD into k8s Secrets.
-Carried forward from Phase 6, deliberately not done: the GitOps apply path is parked
-behind `GITOPS_CLUSTER_ACCESS` pending a remote backend, a self-hosted runner and a
-KUBECONFIG secret — details below. Do not enable it by flipping the flag alone.
+**Phases 1 and 6 are CLOSED.** Phase 6 is done in both halves:
+- **Isolation:** all seven tenants (ssmrv, demo2, tilak, chaitanya, umbrella, testing, jb)
+  carry a NetworkPolicy AND a ResourceQuota, all codified in Terraform, all probe-verified
+  on both sides — reachable through Traefik (200) and denied cross-tenant (000).
+  `terraform plan` is clean; state matches the cluster. Details: "Isolation phase" below.
+- **CI security gates:** proven with a real red→green cycle, not asserted. Run 4 (main,
+  clean) 30 passed / 0 failed → **success**. Run 5 (PR #1, privileged container) 27 passed
+  / 3 failed → **failure** at Security Scan, with Plan and Apply skipped. Validate passed
+  in BOTH runs, which is the whole point: valid Terraform, stopped by the security gate.
+  PR #1 closed, branch deleted, main back to 30/0. Details: "CI security gates" below.
+- **GitOps apply path is intentionally OFF.** `plan`/`apply` stay gated behind repo
+  variable `GITOPS_CLUSTER_ACCESS`, which is a deliberate manual switch, not an oversight.
+  Three real prerequisites are missing (local tfstate → a runner starts empty and would
+  try to CREATE the seven live tenants; k3s API is 127.0.0.1:6443 → unreachable from a
+  hosted runner; no `secrets.KUBECONFIG`), plus the `production` environment has no
+  required reviewer. **Do not enable it by flipping the flag alone.** Until those land,
+  every apply is run by a human from the node — that is the honest delivery model.
+
+Still open, low priority — known and accepted, none of them block Phase 2:
+- **Traefik selector fragility.** The NetworkPolicy Traefik exception matches the
+  Helm-assigned label `app.kubernetes.io/name=traefik` (chart traefik-40.1.3). A Helm
+  upgrade that relabels Traefik would 502 EVERY tenant, silently — the policy stays valid
+  and the pods stay healthy, only the match stops matching. Re-run the reachability probe
+  after any Traefik chart upgrade; a more stable selector is worth doing.
+- **Dual-path risk on ssmrv.** Redeploying ssmrv through the Django/platform UI re-wedges
+  it — `k8s_provisioner.py` adds an `ssmrv-app` nginx:alpine container that cannot run
+  under the Terraform pod securityContext (runAsUser 101) and CrashLoopBackOffs.
+  **ssmrv must be redeployed via Terraform only** until the convergence phase. Same trap
+  applies to any tenant later imported into `var.tenants`.
+- **Surge `ok:false` branch unexercised.** The "Job created, zero pods admitted" path in
+  backend/infra/views.py is written but never triggered — forcing it needs a namespace
+  filled to its 15-pod ceiling first.
+- **Leftover probe pods.** 11 Completed probe pods from the isolation verification are
+  still parked in the cluster: np3, np-d2, np-d3, np-d4, np-md (tenant-demo2); np-ms,
+  np-s3 (tenant-ssmrv); np2, np-mx, np-x2, np-x4 (tenant-tilak). Terminal pods don't count
+  against the quotas, so they cost nothing — just clutter. Delete when convenient.
+
+NEXT: **Phase 2 — Secrets management**, in this order:
+1. **Rotate DJANGO_SECRET_KEY first.** This WILL sign out every logged-in user —
+   SIMPLE_JWT sets no SIGNING_KEY, so this key signs every tenant's access/refresh tokens.
+   Do it deliberately at the START of a session, never mid-flight. Use
+   backend/verify_secretkey.sh to prove the invalidation actually happened. Careful:
+   backend/.env also holds an unrelated older `SECRET_KEY` with a DIFFERENT value — do not
+   point settings.py at that name.
+2. **Tighten ALLOWED_HOSTS and patch nexus-ops/fix-ip.sh in the SAME change.** fix-ip.sh's
+   section-2 `re.sub` rewrites the whole line back to a literal ending in `'*'` — it is not
+   an append — so the next network change silently restores the wildcard and prints
+   "ALLOWED_HOSTS updated" as if it worked. Target hosts: nexus.local, .nexus.local,
+   .orcanexus.online, 192.168.31.100, localhost, 127.0.0.1.
+3. **Move the plaintext creds into k8s Secrets** — DB creds (DB_NAME/DB_USER/DB_PASSWORD/
+   DB_HOST/DB_PORT) and the docker-compose `POSTGRES_PASSWORD: changeme_dev_only` in
+   infra/compose/docker-compose.yml.
 
 ## What this is
 NEXUS is a self-hosted, multi-tenant cloud platform ("the AWS experience on your own
