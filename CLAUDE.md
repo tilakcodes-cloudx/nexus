@@ -1,10 +1,12 @@
 # NEXUS — Project Context for Claude Code
 
-## STOPPED HERE (2026-07-27)
-Phase 1 done + all work committed/pushed. Isolation phase mid-flight — demo2 verified
-but not codified and no quota.
-NEXT: add demo2 ResourceQuota, codify demo2 into Terraform, then roll NetworkPolicy+quota
-to the other 5 tenants (canary each).
+## STOPPED HERE (2026-08-02)
+Phase 1 done. Isolation phase: demo2 is now DONE — quota added, netpol+quota codified in
+Terraform, both probes re-verified, committed.
+NEXT: ssmrv has a stuck rollout (ReplicaSet ssmrv-app-576b6bbdd, CrashLoopBackOff) that
+must be resolved before the rollout continues — see "ssmrv stuck rollout" below. Then roll
+NetworkPolicy+quota to the remaining 5 (tilak, chaitanya, umbrella, testing, jb), canary
+one at a time.
 
 ## What this is
 NEXUS is a self-hosted, multi-tenant cloud platform ("the AWS experience on your own
@@ -36,7 +38,10 @@ If something is synthetic, it is labelled as such in the UI.**
   kube-state-metrics, node-exporter) in the `monitoring` ns. Working — see Recently completed.
 
 ## Live tenants (DO NOT TOUCH without explicit confirmation)
-tilak, chaitanya, umbrella, ssmrv, demo2, bba, jb — seven live namespaces, all running 2/2.
+tilak, chaitanya, umbrella, ssmrv, demo2, testing, jb — seven live namespaces, all running 2/2.
+(`bba` was listed here in error and never existed as a namespace — removed 2026-08-02.
+`testing` is real and Django-provisioned — deployment 2/2, svc, HPA max 10, ingress — but
+was undocumented until 2026-08-02; it has no isolation controls and joins the rollout list.)
 `tilak` holds the /my-site demo login and runs a live game at tilak.orcanexus.online.
 `stark` was deleted; do not recreate it (removed from terraform.tfvars 2026-07-26).
 
@@ -119,7 +124,7 @@ Terraform state — reconcile when it happens.
    first), verify SAST/SCA/IaC scanning fail builds on findings.
    Scope: IN PROGRESS — see "Isolation phase" below for exact state. ssmrv is done, proven
    and Terraform-managed; demo2 has a verified NetworkPolicy but imperative-only and no
-   quota; the remaining 5 tenants (tilak, chaitanya, umbrella, bba, jb) have NEITHER — any
+   quota; the remaining 5 tenants (tilak, chaitanya, umbrella, testing, jb) have NEITHER — any
    one can starve the node, cross-tenant traffic isn't blocked. This is rollout work, not
    an open question: copy the proven ssmrv spec from main.tf, which already carries the
    Traefik exception.
@@ -140,30 +145,47 @@ exact command that confirms it works (kubectl get, curl, psql \dn, etc.). A phas
 verified, not when it looks done.
 
 ## Isolation phase — IN PROGRESS
-Rolling NetworkPolicy + ResourceQuota to every tenant. Exact state as of 2026-07-27:
+Rolling NetworkPolicy + ResourceQuota to every tenant. Exact state as of 2026-08-02:
 
 | tenant     | NetworkPolicy | ResourceQuota | codified in Terraform |
 |------------|---------------|---------------|-----------------------|
 | ssmrv      | yes, proven   | yes           | yes                   |
-| demo2      | yes, proven   | **NO**        | **NO — imperative**   |
+| demo2      | yes, proven   | yes, proven   | yes                   |
 | tilak      | no            | no            | no                    |
 | chaitanya  | no            | no            | no                    |
 | umbrella   | no            | no            | no                    |
-| bba        | no            | no            | no                    |
+| testing    | no            | no            | no                    |
 | jb         | no            | no            | no                    |
 
-**demo2 (canary) — verified but NOT finished.** Its NetworkPolicy
-`demo2-deny-cross-tenant` is applied and both controls pass: external reachability
-returns 200 and cross-tenant traffic is denied. But:
-  - It was applied **imperatively with kubectl**. It is NOT in terraform/main.tf and NOT
-    in git. Nothing reproduces it — a `terraform apply` won't recreate it, and any state
-    reconcile or namespace rebuild loses it silently.
-  - demo2 still has **NO ResourceQuota**, so the netpol half is done and the
-    noisy-neighbour half is not. demo2 can still starve the node.
+**demo2 (canary) — DONE 2026-08-02.** Both controls are live, codified and proven.
+`demo2-quota` was created by Terraform; `demo2-deny-cross-tenant` was imported so state
+matches the live object (the apply only relabelled it to `provisioned-by=gitops` and
+normalised an empty `pod_selector` — both ingress rules were untouched, so the verified
+behaviour never changed). Declared in main.tf section 9 via `var.isolation_only_tenants`,
+which codifies ONLY the netpol+quota and deliberately does not claim the Django-owned
+workload.
+  Verified by:
+    kubectl get resourcequota -n tenant-demo2   -> demo2-quota, pods 2/15, cpu 100m/500m
+    curl -H "Host: demo2.orcanexus.online" http://10.43.240.242/   -> HTTP 200
+    probe from tenant-tilak -> http://10.43.65.54/                 -> HTTP 000 (denied)
 
-NEXT, in order: (1) add demo2 ResourceQuota, (2) codify demo2's netpol+quota into
-Terraform and import the live netpol so state matches, (3) roll to the other 5 tenants,
-canarying one at a time and re-running both probes per tenant.
+  Sizing note: at HPA max (10 pods) the quota's requests.cpu (500m) and requests.memory
+  (640Mi) are consumed EXACTLY, with zero headroom. The `pods = max+5` slack is real but
+  the CPU/memory ceilings bind first, so a rolling update while pinned at max replicas
+  would be blocked. Not hit in practice (demo2 sits at 2), and it matches ssmrv's proven
+  sizing, so it was kept for consistency — revisit if any tenant actually runs near max.
+
+NEXT, in order: (1) resolve ssmrv's stuck rollout — see below, (2) roll netpol+quota to
+the remaining 5 tenants (tilak, chaitanya, umbrella, testing, jb), canarying one at a
+time and re-running both probes per tenant.
+
+### ssmrv stuck rollout (open, 2026-08-02 — do not touch without confirmation)
+`kubernetes_deployment.tenant_app["ssmrv"]` is Terraform-managed and its current pod spec
+has TWO containers (`ssmrv-app` + `app`). The new ReplicaSet `ssmrv-app-576b6bbdd` cannot
+come up (1/2, CrashLoopBackOff, 25+ restarts, ~3d). The rollout is wedged, which is why
+the OLD ReplicaSet `ssmrv-app-58c79f7656` still holds the two healthy 1/1 pods actually
+serving the site. ssmrv is reachable ONLY because that stale ReplicaSet survives — the
+deployment's declared spec cannot currently produce a working pod.
 
 Verification probes (per tenant, both must pass):
     curl -H "Host: <t>.orcanexus.online" http://10.43.240.242/            -> expect 200

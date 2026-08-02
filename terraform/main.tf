@@ -389,3 +389,100 @@ resource "kubernetes_ingress_v1" "tenant_ingress" {
 
   depends_on = [kubernetes_manifest.tenant_certificate]
 }
+
+# ============================================================================
+# 9. ISOLATION CONTROLS FOR DJANGO-PROVISIONED TENANTS
+# ----------------------------------------------------------------------------
+#  Sections 1-8 above describe a tenant Terraform owns end to end. The tenants
+#  in var.isolation_only_tenants are different: their namespace, deployment,
+#  service, ingress and autoscaler were created by the Django provisioner and
+#  are still owned by it. Only the two controls that isolation actually depends
+#  on — the NetworkPolicy and the ResourceQuota — are declared here.
+#
+#  Two deliberate differences from sections 2-3, both forced by that ownership
+#  split:
+#
+#  1. The namespace is referenced by literal name, not by
+#     kubernetes_namespace.tenant[...]. There is no such resource for these
+#     tenants; Terraform must not believe it owns the namespace, or a future
+#     `terraform destroy` would take the tenant's whole workload with it.
+#
+#  2. The intra-namespace selector matches `kubernetes.io/metadata.name`, not
+#     `nexus.io/tenant`. Django-provisioned namespaces carry Django's own label
+#     (`nexus-tenant=<key>`) and do NOT carry `nexus.io/tenant`. Reusing the
+#     section-3 selector here would match nothing, and the deny-by-default rule
+#     would silently block the tenant's own pod-to-pod traffic while still
+#     serving 200 through Traefik — a failure that looks healthy from outside.
+#     `kubernetes.io/metadata.name` is set automatically by Kubernetes on every
+#     namespace, so it is true regardless of which path created the tenant.
+# ============================================================================
+
+resource "kubernetes_resource_quota" "tenant_isolation_only" {
+  for_each = var.isolation_only_tenants
+
+  metadata {
+    name      = "${each.key}-quota"
+    namespace = "tenant-${each.key}"
+    labels    = local.common_labels
+  }
+
+  # Same sizing rule as section 2, so a tenant's ceiling does not depend on
+  # which path provisioned it: headroom for max_replicas pods at the platform
+  # standard per-pod footprint, plus 5 spare pod slots for rollouts and jobs.
+  spec {
+    hard = {
+      "requests.cpu"    = "${each.value.max_replicas * 50}m"
+      "requests.memory" = "${each.value.max_replicas * 64}Mi"
+      "limits.cpu"      = "${each.value.max_replicas * 200}m"
+      "limits.memory"   = "${each.value.max_replicas * 256}Mi"
+      "pods"            = each.value.max_replicas + 5
+    }
+  }
+}
+
+resource "kubernetes_network_policy" "tenant_isolation_only" {
+  for_each = var.isolation_only_tenants
+
+  metadata {
+    name      = "${each.key}-deny-cross-tenant"
+    namespace = "tenant-${each.key}"
+    labels    = local.common_labels
+  }
+
+  spec {
+    pod_selector {}
+
+    policy_types = ["Ingress"]
+
+    # The tenant's own namespace — see note 2 in the header for why this
+    # selector differs from section 3.
+    ingress {
+      from {
+        namespace_selector {
+          match_labels = {
+            "kubernetes.io/metadata.name" = "tenant-${each.key}"
+          }
+        }
+      }
+    }
+
+    # Traefik exception. Both selectors sit in ONE from{} block so they AND
+    # together: only Traefik pods in kube-system are admitted, and cross-tenant
+    # deny stays intact. Two separate from{} entries would OR and admit all of
+    # kube-system.
+    ingress {
+      from {
+        namespace_selector {
+          match_labels = {
+            "kubernetes.io/metadata.name" = "kube-system"
+          }
+        }
+        pod_selector {
+          match_labels = {
+            "app.kubernetes.io/name" = "traefik"
+          }
+        }
+      }
+    }
+  }
+}

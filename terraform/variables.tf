@@ -39,3 +39,37 @@ variable "tenants" {
     error_message = "max_replicas must be greater than or equal to min_replicas."
   }
 }
+
+variable "isolation_only_tenants" {
+  description = <<-EOT
+    Tenants whose WORKLOAD was provisioned by the Django path (k8s_provisioner.py)
+    but whose ISOLATION CONTROLS — NetworkPolicy and ResourceQuota — are managed
+    here.
+
+    This exists because of the dual-path problem: these namespaces, deployments,
+    services and autoscalers already exist and are owned by Django. Adding such a
+    tenant to var.tenants would make Terraform try to create all eight resources
+    and collide with the live ones. This map codifies only the two controls that
+    isolation depends on, and leaves the workload where it is.
+
+    Every tenant here is a candidate to migrate into var.tenants later, once the
+    workload itself is imported. See "Dual-path problem" in CLAUDE.md.
+  EOT
+
+  type = map(object({
+    display_name = string
+    max_replicas = optional(number, 10)
+  }))
+
+  default = {}
+
+  validation {
+    condition     = alltrue([for k, v in var.isolation_only_tenants : can(regex("^[a-z][a-z0-9]{1,20}$", k))])
+    error_message = "Tenant keys must be lowercase alphanumeric, 2-21 chars, starting with a letter (Kubernetes namespace rules)."
+  }
+
+  validation {
+    condition     = length(setintersection(keys(var.tenants), keys(var.isolation_only_tenants))) == 0
+    error_message = "A tenant cannot be in both tenants and isolation_only_tenants — the two would fight over the same NetworkPolicy and ResourceQuota."
+  }
+}

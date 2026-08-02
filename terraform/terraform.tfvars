@@ -38,3 +38,27 @@ tenants = {
   #   tier         = "enterprise"
   # }
 }
+
+# ============================================================================
+#  ISOLATION-ONLY TENANTS
+# ----------------------------------------------------------------------------
+#  These tenants' workloads were created by the Django provisioner and are still
+#  owned by it. Listing one here places its NetworkPolicy and ResourceQuota
+#  under Terraform without Terraform claiming the workload. See section 9 of
+#  main.tf.
+#
+#  Rollout status (Phase 6 isolation): demo2 is the proven canary. tilak,
+#  chaitanya, umbrella, testing and jb still have neither control and are added
+#  here one at a time, re-running both probes after each.
+# ============================================================================
+
+isolation_only_tenants = {
+
+  # Canary, isolated 2026-07-27. Its NetworkPolicy was first applied
+  # imperatively and verified, then imported into state so this file reproduces
+  # it. max_replicas mirrors the live demo2-hpa ceiling of 10.
+  demo2 = {
+    display_name = "Demo Tenant 2"
+    max_replicas = 10
+  }
+}
