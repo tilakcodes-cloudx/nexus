@@ -22,6 +22,13 @@ variable "tenants" {
     max_replicas = optional(number, 10)
     cpu_target   = optional(number, 50)
     tier         = optional(string, "standard")
+
+    # Name of a ConfigMap in the tenant's namespace whose keys are served as the
+    # site root (mounted read-only at /usr/share/nginx/html). The ConfigMap must
+    # already exist — Terraform reads it, it does not create it, because on the
+    # tenants migrated from the Django path the content is still Django-owned.
+    # Null means the image's built-in default page.
+    site_configmap = optional(string, null)
   }))
 
   validation {

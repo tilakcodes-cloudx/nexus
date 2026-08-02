@@ -121,6 +121,23 @@ resource "kubernetes_network_policy" "tenant_isolation" {
 # ---------------------------------------------------------------------------
 # 4. DEPLOYMENT — the tenant's workload
 # ---------------------------------------------------------------------------
+#  Site content: a tenant may point at an existing ConfigMap (site_configmap)
+#  holding its index.html. Terraform READS it rather than owning it — for
+#  tenants that came from the Django path the ConfigMap is still written by
+#  the provisioner, and claiming it here would start a second ownership fight
+#  on top of the dual-path problem. Reading it also gives us a content hash to
+#  hang on the pod template, so a content change actually rolls pods instead of
+#  updating a mounted volume that nginx has already read.
+# ---------------------------------------------------------------------------
+data "kubernetes_config_map" "tenant_site" {
+  for_each = { for k, v in var.tenants : k => v if v.site_configmap != null }
+
+  metadata {
+    name      = each.value.site_configmap
+    namespace = kubernetes_namespace.tenant[each.key].metadata[0].name
+  }
+}
+
 resource "kubernetes_deployment" "tenant_app" {
   for_each = var.tenants
 
@@ -147,6 +164,13 @@ resource "kubernetes_deployment" "tenant_app" {
           app               = "${each.key}-app"
           "nexus.io/tenant" = each.key
         })
+
+        # A ConfigMap edit does not restart a pod, and nginx has already read
+        # the file it is serving. Hashing the content into the pod template
+        # makes new content a new template, which is what actually rolls pods.
+        annotations = each.value.site_configmap == null ? {} : {
+          "nexus/site-hash" = substr(sha256(jsonencode(data.kubernetes_config_map.tenant_site[each.key].data)), 0, 16)
+        }
       }
 
       spec {
@@ -164,6 +188,17 @@ resource "kubernetes_deployment" "tenant_app" {
           port {
             container_port = 8080
             name           = "http"
+          }
+
+          # Read-only, per the ConfigMap rules: a mounted ConfigMap cannot accept
+          # writes, and nginx has no reason to write into its own docroot.
+          dynamic "volume_mount" {
+            for_each = each.value.site_configmap == null ? [] : [1]
+            content {
+              name       = "site"
+              mount_path = "/usr/share/nginx/html"
+              read_only  = true
+            }
           }
 
           # Requests drive HPA maths; limits cap the blast radius of one tenant.
@@ -205,6 +240,16 @@ resource "kubernetes_deployment" "tenant_app" {
             }
             initial_delay_seconds = 3
             period_seconds        = 5
+          }
+        }
+
+        dynamic "volume" {
+          for_each = each.value.site_configmap == null ? [] : [1]
+          content {
+            name = "site"
+            config_map {
+              name = each.value.site_configmap
+            }
           }
         }
       }

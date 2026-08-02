@@ -24,18 +24,28 @@ tenants = {
     max_replicas = 10
     cpu_target   = 50
     tier         = "standard"
+
+    # The ssmrv-site ConfigMap was created by the Django provisioner and holds
+    # the tenant's index.html. Declaring it here means the Terraform-owned
+    # deployment serves that content instead of the stock nginx welcome page.
+    site_configmap = "ssmrv-site"
   }
 
   # ---- Onboarding a new tenant ------------------------------------------
   # Uncomment, open a PR, and the pipeline provisions it end to end:
   # namespace, quota, network policy, deployment, service, autoscaler.
   #
-  # umbrella = {
-  #   display_name = "Umbrella Corporation"
-  #   min_replicas = 3
-  #   max_replicas = 12
-  #   cpu_target   = 60
-  #   tier         = "enterprise"
+  # NOTE: use a name that is not already live. A key present in both this map
+  # and isolation_only_tenants fails validation by design — the two would fight
+  # over the same NetworkPolicy and ResourceQuota.
+  #
+  # acme = {
+  #   display_name   = "Acme Corporation"
+  #   min_replicas   = 3
+  #   max_replicas   = 12
+  #   cpu_target     = 60
+  #   tier           = "enterprise"
+  #   site_configmap = "acme-site"   # optional: serve this ConfigMap as the site
   # }
 }
 
@@ -47,9 +57,10 @@ tenants = {
 #  under Terraform without Terraform claiming the workload. See section 9 of
 #  main.tf.
 #
-#  Rollout status (Phase 6 isolation): demo2 is the proven canary. tilak,
-#  chaitanya, umbrella, testing and jb still have neither control and are added
-#  here one at a time, re-running both probes after each.
+#  Rollout status (Phase 6 isolation): COMPLETE as of 2026-08-02. demo2 was the
+#  canary; chaitanya, umbrella, testing, jb and tilak followed one at a time, in
+#  that order, with both probes re-run after each. Every tenant on the platform
+#  now has a NetworkPolicy and a ResourceQuota.
 # ============================================================================
 
 isolation_only_tenants = {
@@ -59,6 +70,37 @@ isolation_only_tenants = {
   # it. max_replicas mirrors the live demo2-hpa ceiling of 10.
   demo2 = {
     display_name = "Demo Tenant 2"
+    max_replicas = 10
+  }
+
+  # Isolated 2026-08-02. max_replicas mirrors the live chaitanya-hpa ceiling.
+  chaitanya = {
+    display_name = "Chaitanya"
+    max_replicas = 10
+  }
+
+  # Isolated 2026-08-02. max_replicas mirrors the live umbrella-hpa ceiling.
+  umbrella = {
+    display_name = "Umbrella Corp"
+    max_replicas = 10
+  }
+
+  # Isolated 2026-08-02. max_replicas mirrors the live testing-hpa ceiling.
+  testing = {
+    display_name = "Testing"
+    max_replicas = 10
+  }
+
+  # Isolated 2026-08-02. max_replicas mirrors the live jb-hpa ceiling.
+  jb = {
+    display_name = "JB"
+    max_replicas = 10
+  }
+
+  # Isolated 2026-08-02, last of the rollout — tilak carries the /my-site demo
+  # login and the live game, so it was canaried behind the other six.
+  tilak = {
+    display_name = "tilak"
     max_replicas = 10
   }
 }
