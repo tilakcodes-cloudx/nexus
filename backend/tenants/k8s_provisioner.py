@@ -2,10 +2,158 @@ from kubernetes import client, config
 from kubernetes.client.rest import ApiException
 
 
+# ---------------------------------------------------------------------------
+# Platform tenant sizing — SINGLE SOURCE OF TRUTH.
+#
+# These feed three things that MUST agree: the container's resources block, the
+# HPA ceiling, and the ResourceQuota. A quota that does not admit what the pods
+# declare does not fail loudly — Kubernetes creates the Deployment fine and just
+# refuses the pods, so the UI reports success over a tenant that never starts.
+# Deriving all three from here is what stops that drift.
+#
+# The multipliers reproduce terraform/main.tf section 9 exactly, so a tenant's
+# ceiling does not depend on which path provisioned it.
+# ---------------------------------------------------------------------------
+TENANT_MIN_REPLICAS = 2
+TENANT_MAX_REPLICAS = 10
+
+POD_CPU_REQUEST_M = 50    # m   per pod  -> quota requests.cpu    = max * 50m
+POD_MEM_REQUEST_MI = 64   # Mi  per pod  -> quota requests.memory = max * 64Mi
+POD_CPU_LIMIT_M = 200     # m   per pod  -> quota limits.cpu      = max * 200m
+
+# Deliberately 2x the container's 128Mi limit, mirroring section 9's
+# `max_replicas * 256Mi`. Kept as-is rather than "corrected" so the two
+# provisioning paths produce identical quotas.
+QUOTA_MEM_LIMIT_PER_POD_MI = 256
+POD_MEM_LIMIT_MI = 128
+
+# Spare pod slots for rolling updates and one-off Jobs (e.g. the surge load
+# generator) on top of a fully scaled-out tenant.
+QUOTA_POD_SLACK = 5
+
+
 def get_k8s_clients():
     """Load kubeconfig and return API clients we need."""
     config.load_kube_config()  # reads ~/.kube/config
     return client.CoreV1Api(), client.AppsV1Api(), client.AutoscalingV2Api(), client.NetworkingV1Api(), client.CustomObjectsApi()
+
+
+def ensure_tenant_isolation(core_v1, networking_v1, namespace_name: str, schema_name: str):
+    """
+    Give a Django-provisioned tenant the same two isolation controls Terraform
+    creates for the tenants listed in `var.isolation_only_tenants`:
+
+        {schema}-deny-cross-tenant   NetworkPolicy
+        {schema}-quota               ResourceQuota
+
+    Both are byte-compatible with terraform/main.tf section 9, so a namespace
+    provisioned through the UI is indistinguishable from one Terraform built.
+
+    IDEMPOTENT AND NON-DESTRUCTIVE: on 409 this does nothing at all — no patch,
+    no replace. The eight tenants live today have Terraform-owned copies of
+    these exact object names, and redeploying one through the UI must not
+    modify them or `terraform plan` would show drift forever. This is a
+    deliberate difference from the ConfigMap above, which does replace on 409.
+
+    Returns a dict of {object_name: "created"|"exists"} so the caller can
+    surface what actually happened instead of assuming success.
+    """
+    result = {}
+
+    # Provenance labels — distinct from Terraform's
+    # (managed-by=terraform / provisioned-by=gitops) so `kubectl get netpol -A
+    # --show-labels` tells you which path owns any given object.
+    labels = {
+        "app.kubernetes.io/part-of": "nexus",
+        "app.kubernetes.io/managed-by": "nexus-provisioner",
+        "nexus.io/provisioned-by": "django",
+        "nexus.io/tenant": schema_name,
+    }
+
+    # --- ResourceQuota -----------------------------------------------------
+    quota_name = f"{schema_name}-quota"
+    quota = client.V1ResourceQuota(
+        metadata=client.V1ObjectMeta(name=quota_name, namespace=namespace_name, labels=labels),
+        spec=client.V1ResourceQuotaSpec(hard={
+            "requests.cpu": f"{TENANT_MAX_REPLICAS * POD_CPU_REQUEST_M}m",
+            "requests.memory": f"{TENANT_MAX_REPLICAS * POD_MEM_REQUEST_MI}Mi",
+            "limits.cpu": f"{TENANT_MAX_REPLICAS * POD_CPU_LIMIT_M}m",
+            "limits.memory": f"{TENANT_MAX_REPLICAS * QUOTA_MEM_LIMIT_PER_POD_MI}Mi",
+            "pods": str(TENANT_MAX_REPLICAS + QUOTA_POD_SLACK),
+        }),
+    )
+    try:
+        core_v1.create_namespaced_resource_quota(namespace=namespace_name, body=quota)
+        result[quota_name] = "created"
+    except ApiException as e:
+        if e.status == 409:
+            result[quota_name] = "exists"  # Terraform's, or ours from a previous deploy
+        else:
+            raise
+
+    # --- NetworkPolicy -----------------------------------------------------
+    # Deny-by-default ingress with exactly two exceptions.
+    netpol_name = f"{schema_name}-deny-cross-tenant"
+    netpol = client.V1NetworkPolicy(
+        metadata=client.V1ObjectMeta(name=netpol_name, namespace=namespace_name, labels=labels),
+        spec=client.V1NetworkPolicySpec(
+            # Empty selector = every pod in the namespace.
+            pod_selector=client.V1LabelSelector(),
+            policy_types=["Ingress"],
+            ingress=[
+                # 1. The tenant's own namespace, so its pods can talk to each
+                #    other. Selects on kubernetes.io/metadata.name, which
+                #    Kubernetes sets automatically on every namespace.
+                #    Do NOT use `nexus.io/tenant` here: Django-provisioned
+                #    namespaces carry `nexus-tenant=<key>` instead, so that
+                #    selector would match NOTHING and this rule would silently
+                #    strangle the tenant's own pod-to-pod traffic while the site
+                #    still served 200 through Traefik — a failure that looks
+                #    healthy from outside.
+                client.V1NetworkPolicyIngressRule(
+                    _from=[
+                        client.V1NetworkPolicyPeer(
+                            namespace_selector=client.V1LabelSelector(
+                                match_labels={"kubernetes.io/metadata.name": namespace_name}
+                            ),
+                        ),
+                    ],
+                ),
+                # 2. Traefik, so the tenant stays reachable from the internet.
+                #
+                #    BOTH SELECTORS LIVE IN ONE V1NetworkPolicyPeer ON PURPOSE.
+                #    One peer carrying namespace_selector + pod_selector ANDs
+                #    them: only Traefik pods, and only in kube-system. Splitting
+                #    them into two V1NetworkPolicyPeer entries in this list would
+                #    OR them instead and admit EVERY pod in kube-system, quietly
+                #    destroying cross-tenant isolation while every probe still
+                #    passed. This cost real debugging to get right — do not
+                #    "tidy" it into two peers.
+                client.V1NetworkPolicyIngressRule(
+                    _from=[
+                        client.V1NetworkPolicyPeer(
+                            namespace_selector=client.V1LabelSelector(
+                                match_labels={"kubernetes.io/metadata.name": "kube-system"}
+                            ),
+                            pod_selector=client.V1LabelSelector(
+                                match_labels={"app.kubernetes.io/name": "traefik"}
+                            ),
+                        ),
+                    ],
+                ),
+            ],
+        ),
+    )
+    try:
+        networking_v1.create_namespaced_network_policy(namespace=namespace_name, body=netpol)
+        result[netpol_name] = "created"
+    except ApiException as e:
+        if e.status == 409:
+            result[netpol_name] = "exists"
+        else:
+            raise
+
+    return result
 
 
 def provision_tenant_namespace(schema_name: str, site_html: str = ""):
@@ -25,6 +173,15 @@ def provision_tenant_namespace(schema_name: str, site_html: str = ""):
     except ApiException as e:
         if e.status != 409:  # 409 = already exists, safe to ignore for idempotency
             raise
+
+    # 1.6 Isolation controls — NetworkPolicy + ResourceQuota.
+    #     Deliberately BEFORE the workload below: a tenant is never briefly
+    #     reachable from other tenants during provisioning. Before this existed,
+    #     every UI-created tenant came up with neither control and stayed that
+    #     way until a human added it to terraform.tfvars by hand.
+    isolation = ensure_tenant_isolation(core_v1, networking_v1, namespace_name, schema_name)
+    # Logged, not assumed: shows created/exists per object in the backend log.
+    print(f"[nexus] isolation for {namespace_name}: {isolation}", flush=True)
 
     # 1.5 ConfigMap holding the tenant's website HTML. Mounted into nginx below
     #     so the pod serves THEIR page instead of the default nginx welcome.
@@ -50,7 +207,7 @@ def provision_tenant_namespace(schema_name: str, site_html: str = ""):
     deployment = client.V1Deployment(
         metadata=client.V1ObjectMeta(name=deployment_name, namespace=namespace_name),
         spec=client.V1DeploymentSpec(
-            replicas=2,
+            replicas=TENANT_MIN_REPLICAS,
             selector=client.V1LabelSelector(match_labels={"app": deployment_name}),
             template=client.V1PodTemplateSpec(
                 metadata=client.V1ObjectMeta(
@@ -65,9 +222,17 @@ def provision_tenant_namespace(schema_name: str, site_html: str = ""):
                         volume_mounts=[client.V1VolumeMount(
                             name="site", mount_path="/usr/share/nginx/html", read_only=True,
                         )],
+                        # Same constants the ResourceQuota is computed from, so
+                        # the quota always admits what these pods declare.
                         resources=client.V1ResourceRequirements(
-                            requests={"cpu": "50m", "memory": "64Mi"},
-                            limits={"cpu": "200m", "memory": "128Mi"},
+                            requests={
+                                "cpu": f"{POD_CPU_REQUEST_M}m",
+                                "memory": f"{POD_MEM_REQUEST_MI}Mi",
+                            },
+                            limits={
+                                "cpu": f"{POD_CPU_LIMIT_M}m",
+                                "memory": f"{POD_MEM_LIMIT_MI}Mi",
+                            },
                         ),
                         liveness_probe=client.V1Probe(
                             http_get=client.V1HTTPGetAction(path="/", port=80),
@@ -121,8 +286,9 @@ def provision_tenant_namespace(schema_name: str, site_html: str = ""):
                 kind="Deployment",
                 name=deployment_name,
             ),
-            min_replicas=2,
-            max_replicas=10,
+            # Shared with the quota's `pods` ceiling — see the constants block.
+            min_replicas=TENANT_MIN_REPLICAS,
+            max_replicas=TENANT_MAX_REPLICAS,
             metrics=[
                 client.V2MetricSpec(
                     type="Resource",
