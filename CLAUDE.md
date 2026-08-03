@@ -66,7 +66,8 @@ credential committed to git) and rotates it. Revisit the Secret only when the ba
 itself moves into k3s; at that point settings.py needs no change, only the env source.
 
 **Phase 4 is CLOSED — backups & restore, DONE AND VERIFIED (2026-08-02).** Commits 29e7956
-and 293eac1. `pg_dump -Fc` of `nexus_core` on a timer, plus the two .env files; off-box copy
+and 293eac1, plus `nexus.tfstate` added 2026-08-03 in 3fcdab0 (see BACKUP SET below).
+`pg_dump -Fc` of `nexus_core` on a timer, plus the two .env files; off-box copy
 to **Google Drive via rclone remote `gdrive`**. **Restore was PROVEN by an actual test
 restore, not asserted** — that is what closes the phase under the verification standard.
 **Off-box target is Google Drive, NOT R2 — and that was a forced change, not a preference.**
@@ -219,8 +220,79 @@ Verified: `django check` 0 issues; `reverse('infra-cost')` resolves; `next build
 (/cost 7.78 kB); 10/10 frontend routes 200 after the Nav change; 4/4 infra endpoints 200;
 8/8 tenant sites 200 through Traefik.
 
+**DRIFT DETECTOR — BUILT 2026-08-03, commit 3fcdab0. Live at `/drift`, endpoint
+`/api/infra/drift`. TWO STEPS OUTSTANDING, both needing sudo — see below.**
+Groundwork for the deferred dual-path convergence phase. It answers exactly one question —
+*does Terraform still describe reality?* — and **it DETECTS ONLY. It does not reconcile.**
+No auto-import, no auto-`state rm`, no `tenants.auto.tfvars.json`. That automation was
+scoped, costed and **deliberately not built**: it waits until the detector has run long
+enough to show how often drift actually appears, which is a separate decision. Do not
+"finish" it by adding the importer.
+
+**TWO SIGNALS, and the reason there are two is the important part.**
+- **Signal 1 — three-way set diff** (live namespaces / Django rows / Terraform state, plus
+  the cost allowlist as a fourth set). Runs LIVE on every request; it is three cheap reads.
+  **This exists because `terraform plan` STRUCTURALLY CANNOT see an untracked tenant.**
+  Plan compares CONFIGURED resources to reality, so a tenant in neither `var.tenants` nor
+  `var.isolation_only_tenants` is not a discrepancy — it is not in Terraform's universe at
+  all. Proven the hard way: on 2026-08-03 plan reported "No changes" while `helpinghearts`,
+  a complete live tenant with nine Kubernetes objects, was entirely invisible to it. **A
+  detector built on plan alone would have reported green over the exact gap it was built to
+  find.** Reads `nexus.tfstate` directly rather than shelling to `terraform state list`:
+  no state lock, no binary, no contention with a human mid-apply, and it still works when
+  the cluster is unreachable.
+- **Signal 2 — `terraform plan -detailed-exitcode`**, three-state handling MANDATORY:
+  `0 CLEAN / 2 DRIFT / anything else UNKNOWN`. **Exit 1 is never read as clean.** Writing
+  this as `if rc != 2: clean` would report a broken kubeconfig, an unreachable cluster or a
+  lock held by a human as "no drift" — the same green-over-nothing failure as
+  verify_secretkey.sh and the docker-exec password check. UNKNOWN is ROUTINE here, not
+  exotic: `kubernetes_manifest` forces provider connectivity at plan time (no offline
+  plans) and this node reboots most days.
+  Signal 2 is served from the **hourly timer's cache**, NOT run in-request — it takes ~15s
+  and takes a state lock. The cost of caching is staleness, so **staleness is a
+  first-class finding**: cache older than 3h ⇒ `ok:false`.
+
+**`ok:true` means THE ANSWER IS TRUSTWORTHY, not that everything is clean.** A confirmed
+`verdict: DRIFT` is a SUCCESSFUL detection. `ok:false` is reserved for "cannot tell" —
+stale cache, missing cache, unreachable cluster, unreadable state — and in that case the
+page renders the real error instead of a verdict. Do not collapse these two.
+
+**NO-APPLY GUARANTEE — structural, not merely unused.** Nothing in the drift tooling can
+mutate infrastructure:
+  - `_run_terraform()` is the ONLY terraform invocation; `TF_ALLOWED_SUBCOMMANDS` is
+    `frozenset({'plan'})`. There are exactly two `subprocess.run` calls in drift.py and the
+    other one is kubectl.
+  - Every argument is scanned for forbidden tokens (apply/destroy/import/state/taint/...),
+    **split on `=` first**, so `-state=/tmp/x` is caught as `state` rather than waved
+    through as `state=/tmp/x`.
+  - `shell=False` with an argv LIST, so `;` and `&&` are inert data, not metacharacters.
+  - Violations raise `DriftGuardError` — they do not warn and continue.
+  - `assert_no_apply_path()` re-proves it at the top of EVERY timer run, so the guarantee
+    is exercised hourly instead of believed.
+  Re-runnable evidence: `nexus-ops/test-drift-failmodes.py`, **24/24**, covering refusal of
+  apply/destroy/import/`state rm`/an injected `plan; terraform apply -auto-approve`,
+  terraform-error → UNKNOWN (not CLEAN), kubectl failure raising instead of returning an
+  empty set, and `combine()` never being optimistic.
+
+**STILL TO DO — both need sudo, neither can be done from the agent shell:**
+  1. **Install and enable the timer.** The units are written and committed but NOT
+     installed: `nexus-ops/nexus-drift.{service,timer}` +`nexus-drift-failure.service` →
+     `/etc/systemd/system/`, `daemon-reload`, `enable --now nexus-drift.timer`.
+     **Until this runs there is no hourly check** — the endpoint will serve a stale cache
+     and correctly report `ok:false`.
+  2. **Restart the backend.** `/api/infra/drift` and the `REAL_TENANTS` swap are on disk
+     but NOT in the running process. See the uvicorn-reload correction under Recently
+     completed — there is no `--reload` on this unit.
+
+**Honest limits, stated on the page itself:** "alert" is a journal entry plus a red
+dashboard, **not a pager** (this box has no mail transport or push channel). And because
+`SuccessExitStatus` is deliberately unset, outstanding drift alerts EVERY HOUR until
+someone reconciles it — intended pressure, but it will nag.
+
 NEXT: Phase 5 (file/media storage) or Phase 7 (front-end polish). Scale-to-zero stays
-paused until tenant workloads justify it — see the Phase 3 note above.
+paused until tenant workloads justify it — see the Phase 3 note above. The drift
+detector's auto-reconcile half stays unbuilt until the detector has produced real
+drift-frequency data.
 
 ## What this is
 NEXUS is a self-hosted, multi-tenant cloud platform ("the AWS experience on your own
@@ -239,6 +311,10 @@ If something is synthetic, it is labelled as such in the UI.**
 - **Backend:** Django + DRF + Channels (ASGI), ~/nexus/backend. systemd unit
   `nexus-backend` (uvicorn) on :8000. Apps: tenants/, infra/, accounts/.
   django-tenants (schema-per-tenant). venv at ~/nexus/backend/venv.
+  **Runs WITHOUT `--reload`** — every Python edit needs a restart by a human
+  (`sudo systemctl restart nexus-backend`); see the correction under Recently completed.
+  infra/ endpoints: metrics, tenants, nodes, cost, drift (+ the action endpoints
+  kill-pod, scale, reset-scale, surge, drain, cordon).
 - **Orchestration:** k3s. kubectl config at /home/orcab/.kube/config. kubectl at
   /usr/local/bin/kubectl. helm installed.
 - **Provisioning (Django path):** backend/tenants/k8s_provisioner.py — creates/deletes
@@ -445,6 +521,30 @@ For now: keep both, patch to parity when needed. Any manual kubectl delete can r
 Terraform state — reconcile when it happens.
 
 ## Known issues — scheduled work (do NOT fix mid-sprint; slotted into phases)
+- **`terraform plan` is NOT clean — 2 pending label changes on helpinghearts, DECISION
+  OPEN (2026-08-03).** This is the one thing standing between the drift detector and a
+  CLEAN verdict, and it is deliberately unresolved rather than forgotten.
+  State: `Plan: 0 to add, 2 to change, 0 to destroy`, `-detailed-exitcode` returns **2**.
+  Both are metadata-only on the imported helpinghearts objects:
+      app.kubernetes.io/managed-by = "nexus-provisioner" -> "terraform"
+      nexus.io/provisioned-by      = "django"            -> "gitops"
+      nexus.io/tenant              = "helpinghearts"     -> null
+      pod_selector { + match_labels = {} }    # empty stays empty, a no-op normalisation
+  **The substantive parts planned UNCHANGED** — quota spec identical, BOTH netpol ingress
+  rules identical. That is the real result and it is worth keeping: it proves the Django
+  provisioner reproduces main.tf section 9's arithmetic and policy exactly. Same shape as
+  the demo2 import, which also only relabelled.
+  **Do not read "0 to add" as "0 changes"** — that misreading is what left this open.
+  Three ways to close it, none taken yet:
+    1. **Apply the relabel** (matches the demo2 precedent, plan goes clean). Cost: erases
+       the `provisioned-by: django` provenance that tells you which path built an object.
+       Recommended. Use saved-plan form per hard rule #3.
+    2. **`lifecycle { ignore_changes = [metadata[0].labels] }`** on the two
+       `tenant_isolation_only` resources — plan goes clean, nothing mutated, provenance
+       kept. Cost: applies to all 8 tenants and masks genuine label drift, which matters
+       because the Traefik selector risk is a label problem.
+    3. **Leave it** — but then plan is never clean, the detector reports DRIFT forever,
+       and hourly alerting trains everyone to ignore it. This is the worst option.
 - **HISTORICAL, NOT A CURRENT CONDITION — the node briefly ran 9 tenants on 2026-08-03.**
   Recording this only so a future reader does not misread it as an open capacity breach.
   For roughly one day the platform carried nine tenants (the eight of 2026-08-02 plus
@@ -528,9 +628,22 @@ Terraform state — reconcile when it happens.
     - Operationally relevant: that NOTICE goes to **stderr**, verified empirically.
       The script's `rclone ls | wc -l` file-count gate redirects `2>/dev/null` so the
       NOTICE cannot be miscounted as a file. If that redirect is ever removed, a
-      short upload could satisfy the `>= 3` check on the strength of a warning line.
+      short upload could satisfy the file-count check on the strength of a warning line.
+- **BACKUP SET is FOUR files as of 2026-08-03, not three.** `nexus.tfstate` was added in
+  commit 3fcdab0. It was an unrelated exposure found while scoping the drift detector:
+  `*.tfstate` is gitignored and was in no backup set, so it existed in exactly one place
+  on one laptop with every local `.bak` on the same disk. Losing it does not lose the
+  cluster, but it ORPHANS every Terraform-managed resource — a later apply from empty
+  state tries to CREATE ssmrv's 8 resources and the 16 netpol/quotas that already exist
+  and collides on all of them. ~85 KB to carry, hours to reconstruct.
+    - The copy is validated as parseable JSON **and** asserted to hold >0 resources
+      before the run counts. A truncated state file restores as confidently as a good one.
+    - **The off-box file-count gate went `>= 3` to `>= 4` in the SAME change** (now
+      `EXPECT_FILES`). Leaving it at 3 would have let a run that silently dropped the new
+      file still pass — the exact green-over-nothing the gate exists to prevent. **If you
+      ever add a fifth file, raise `EXPECT_FILES` in the same commit.**
 - **BACKUP GAPS — deliberately accepted 2026-08-02, do NOT treat as oversights.**
-  Phase 4 backs up ONE thing: `nexus_core` (pg_dump -Fc) plus the two .env files.
+  Phase 4 backs up `nexus_core` (pg_dump -Fc), the two .env files, and `nexus.tfstate`.
   That is a scoping decision backed by measurement, not laziness — see the Phase 4
   inventory. Three things are knowingly NOT backed up:
     1. **Prometheus TSDB (the only PV in the cluster, 5Gi, `local-path`, reclaim
@@ -685,6 +798,15 @@ Terraform state — reconcile when it happens.
    must be re-run after any Traefik chart upgrade.
 7. Front-end polish to production/premium tier.
 (Deferred, own phase: converge dual provisioning path onto Terraform.)
+   Groundwork landed 2026-08-03: the drift detector (commit 3fcdab0) makes the divergence
+   VISIBLE and measurable before anything is converged. Scoping found a hard blocker for
+   full convergence worth knowing up front — **`kubernetes_manifest` does not support
+   `terraform import`**, and the per-tenant cert is a `kubernetes_manifest` (main.tf:388),
+   so convergence is not a pure import exercise and needs that resource restructured.
+   Backlog if it is ever attempted: ~42 imports (7 tenants x 6 resources), against a clean
+   seam at the isolation objects and a messy one at the workload (Django patches
+   Deployments operationally, site ConfigMaps are Django-owned by design, HPA needs
+   ignore_changes, Checkov needs a literal image digest per tenant).
 
 ## Verification standard
 A capability counts only if it can be proven from a terminal. After each change, provide the
@@ -871,6 +993,43 @@ before enabling, or `-auto-approve` runs unattended against live tenants.
 Until then, every apply is run by a human from the node. That is the honest delivery model.
 
 ## Recently completed
+- **Drift detector BUILT (2026-08-03), commit 3fcdab0.** Live at `/drift` (nav `08 Drift`,
+  super-admin only), endpoint `/api/infra/drift`. Full design, both signals, the no-apply
+  guarantee and the two outstanding sudo steps are under STOPPED HERE — do not re-derive.
+  Backups: `CLAUDE.md.bak-20260803-*`, `backend/infra/views.py.bak-20260803-214509` and
+  `-2145xx`, `urls.py.bak-...`, `lib/api.js.bak-...`, `components/Nav.jsx.bak-...`.
+  15 files, 1170 insertions. New: `backend/infra/drift.py`,
+  `backend/infra/management/commands/check_drift.py`, `nexus-frontend/app/drift/page.jsx`,
+  `nexus-ops/nexus-drift.{service,timer}`, `nexus-ops/nexus-drift-failure.service`,
+  `nexus-ops/test-drift-failmodes.py`. Modified: infra/views.py (+82), infra/urls.py,
+  lib/api.js, Nav.jsx, backup-nexus.sh, .gitignore.
+  **What it reported on the day it was built — DRIFT, not clean, and that is the point:**
+    signal1 (three-way diff): CLEAN     — live 8, django 8, tfstate 8, allowlist 8
+    signal2 (terraform plan): DRIFT (exit=2) Plan: 0 to add, 2 to change, 0 to destroy
+      kubernetes_network_policy.tenant_isolation_only["helpinghearts"] updated in-place
+      kubernetes_resource_quota.tenant_isolation_only["helpinghearts"] updated in-place
+    VERDICT: DRIFT     command exit code 2
+  It was validated against a real, known, benign drift rather than a green baseline. See
+  the open decision under Known issues.
+  Verified by (all six):
+    venv/bin/python infra/drift.py    -> 6 mutating subcommands refused, `plan` allowed
+    manage.py check_drift             -> verdict DRIFT, exit 2 (0=clean 1=unknown 2=drift)
+    test-drift-failmodes.py           -> 24/24
+    django test client GET /api/infra/drift -> 200, ok:true, verdict DRIFT
+    reverse('infra-drift')            -> /api/infra/drift
+    next build                        -> clean, /drift 4.64 kB, 15/15 routes
+  **Honest notes worth keeping:**
+    - **The endpoint was verified through Django's TEST CLIENT, not over HTTP**, because
+      the backend cannot be restarted from the agent shell. That proves the view, the URL
+      and the payload; it does NOT prove the running service serves it. Until someone runs
+      the restart, `curl localhost:8000/api/infra/drift` will still 404.
+    - **The premise it was built on was wrong, and the detector is what caught it.** This
+      session began believing the helpinghearts import had landed at 0 changes. It had
+      not — "0 to add" had been misread as "0 changes". Running
+      `terraform plan -detailed-exitcode` returned 2 immediately.
+    - `nexus-ops/drift-state.json` is the timer's cache: machine-generated, per-host,
+      gitignored. Written with an atomic `os.replace` so a reader never sees a
+      half-written file and never has to guess whether truncated JSON means "no drift".
 - **AWS cost-comparison dashboard BUILT (2026-08-03) — Phase 3 cost-accounting half,
   commit 84eb3e5, merged to main.** Live at `/cost` (nav `07 Cost`, super-admin only).
   Backups: `backend/infra/views.py.bak-20260803-092546`, `urls.py.bak-...`,
