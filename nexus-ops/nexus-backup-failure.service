@@ -1,0 +1,47 @@
+[Unit]
+# OnFailure handler for nexus-backup.service.
+#
+# HONEST SCOPE, same as nexus-drift-failure.service: this box has no mail
+# transport and no push channel, so "alert" means A JOURNAL ENTRY. It is not a
+# pager. What it buys is that a failed backup becomes a labelled, greppable
+# record with the exact commands to investigate, instead of a non-zero exit
+# nobody looks at until they need a restore.
+#
+# NOTE ON QUOTING — do not "tidy" the ExecStart below by escaping shell
+# operators. nexus-drift-failure.service shipped with `\&\&` in it; systemd
+# needs no escaping for `&` in an Exec line, so the backslashes survived into
+# the shell string and the alert printed a command that silently did nothing
+# when pasted. That defect lived in the installed unit until someone read the
+# journal. Keep these lines plain: no backslash escapes inside the echo text.
+Description=NEXUS backup FAILURE handler
+Documentation=file:/home/orcab/nexus/nexus-ops/backup-nexus.sh
+
+[Service]
+Type=oneshot
+User=orcab
+Environment=PATH=/home/orcab/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/sh -c '\
+echo "NEXUS BACKUP ALERT: nexus-backup.service failed."; \
+echo "The backup script is fail-fast (set -Eeuo pipefail) and writes its .ok"; \
+echo "marker ONLY on full success, so a failed run never looks like a good one."; \
+echo ""; \
+echo "READ THIS FIRST — the two failure modes are NOT equally bad:"; \
+echo "  1. LOCAL dump failed      -> you have no new backup at all."; \
+echo "  2. OFF-BOX copy failed    -> the local dump is probably fine, but this"; \
+echo "     run never reached Google Drive. Local-only is one disk on a laptop."; \
+echo "  The log line distinguishes them: an off-box failure says"; \
+echo "  \"off-box copy FAILED - local backup is fine but this run is NOT off-box\"."; \
+echo ""; \
+echo "investigate:"; \
+echo "  journalctl -u nexus-backup.service -n 80 --no-pager"; \
+echo "  ls -la /home/orcab/nexus-backups/ | tail"; \
+echo "  find /home/orcab/nexus-backups -maxdepth 2 -name .ok | tail"; \
+echo ""; \
+echo "a run WITHOUT a .ok marker is a failed run - do not count it as a backup."; \
+echo ""; \
+echo "likely causes, in the order they actually happen here:"; \
+echo "  - rclone shared client_id retired (it is being retired during 2026)"; \
+echo "  - Google Drive token expired or revoked"; \
+echo "  - EXPECT_FILES gate: the file count changed but the gate was not raised"; \
+echo "  - docker/postgres down, so pg_dump could not run"; \
+echo "  - disk full under /home/orcab/nexus-backups"'

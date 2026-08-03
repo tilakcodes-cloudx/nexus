@@ -6,6 +6,15 @@ Documentation=file:/home/orcab/nexus/nexus-ops/backup-nexus.sh
 After=docker.service network-online.target
 Wants=network-online.target
 
+# Added 2026-08-03, BEFORE the rclone client_id swap, deliberately: the cutover
+# is the run you most want instrumented. Until this existed, a failed backup was
+# a non-zero exit and a journal line with nothing announcing it — and the failure
+# that matters most here is the QUIET one, where the local dump succeeds and only
+# the off-box leg breaks. That leaves you believing you have off-box backups when
+# you have one disk on a laptop.
+# No SuccessExitStatus is set, so any non-zero exit fires the handler.
+OnFailure=nexus-backup-failure.service
+
 [Service]
 Type=oneshot
 User=orcab
