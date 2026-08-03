@@ -274,15 +274,58 @@ mutate infrastructure:
   terraform-error → UNKNOWN (not CLEAN), kubectl failure raising instead of returning an
   empty set, and `combine()` never being optimistic.
 
-**STILL TO DO — both need sudo, neither can be done from the agent shell:**
-  1. **Install and enable the timer.** The units are written and committed but NOT
-     installed: `nexus-ops/nexus-drift.{service,timer}` +`nexus-drift-failure.service` →
-     `/etc/systemd/system/`, `daemon-reload`, `enable --now nexus-drift.timer`.
-     **Until this runs there is no hourly check** — the endpoint will serve a stale cache
-     and correctly report `ok:false`.
-  2. **Restart the backend.** `/api/infra/drift` and the `REAL_TENANTS` swap are on disk
-     but NOT in the running process. See the uvicorn-reload correction under Recently
-     completed — there is no `--reload` on this unit.
+**INSTALLED AND RUNNING (2026-08-03 22:54-22:55).** Units are in
+`/etc/systemd/system/`, `nexus-drift.timer` is enabled, and the backend was restarted so
+`/api/infra/drift` and the `REAL_TENANTS` swap are live in the RUNNING process (verified:
+endpoint 200, cost endpoint returns the correct eight).
+
+**THE SCHEDULED PATH IS PROVEN — the timer's own environment, not just a manual run.**
+First unattended run, from the journal:
+    Aug 03 23:02:23 systemd[1]: Starting nexus-drift.service - NEXUS drift detector...
+    Aug 03 23:02:29 python[53728]: no-apply guard OK (6 mutating subcommands refused)
+    Aug 03 23:02:29 python[53728]: signal1 (three-way diff): CLEAN
+    Aug 03 23:02:29 python[53728]: signal2 (terraform plan): CLEAN (exit=0) No changes...
+    Aug 03 23:02:29 python[53728]: VERDICT: CLEAN
+    Aug 03 23:02:30 systemd[1]: nexus-drift.service: Deactivated successfully.
+`Result=success`, `ExecMainStatus=0`, 6.3s wall clock, 129.6M peak.
+**This is what a manual `manage.py check_drift` does NOT prove.** A manual run inherits a
+full login shell; the unit does not (hard rule #5). The `no-apply guard OK` line proves the
+guard ran under systemd, and `signal2 exit=0` proves `terraform` was found on `/snap/bin`
+and `KUBECONFIG` reached the provider — the two things the `Environment=` lines exist for.
+
+**THE ALERT PATH IS NOT PROVEN. Read this precisely, the distinction matters:**
+  - **PROVEN:** the timer fires on schedule and the detector runs correctly under systemd.
+  - **PARTIALLY checked:** the failure handler's *script text*. After the escape fix below,
+    the corrected command form was run BY HAND in a shell and `systemd-analyze verify` is
+    clean on the repo file. That is a check of the text, not of the unit.
+  - **NEVER EXERCISED:** `nexus-drift-failure.service` has never been started, by systemd
+    or by hand. **The `OnFailure=` wiring has never fired.** Every run so far has been
+    CLEAN, so systemd has had no reason to invoke it. Nobody has observed this alert
+    actually happen.
+  So the current honest claim is "the detector reports correctly on schedule", NOT "we will
+  be told when it fails". Those are different claims and only the first has evidence.
+  Closing the gap needs two things, both sudo:
+    1. `sudo systemctl start nexus-drift-failure.service` — runs the handler directly. It
+       only echoes and touches nothing. Proves the handler's output is usable. Does NOT
+       prove the wiring.
+    2. A genuinely non-zero detector run — proves `OnFailure=` actually invokes it. The
+       detector is legitimately clean now, so **the honest way to get this is to wait for
+       real drift**, not to manufacture it. Treat the first real alert as the test, and
+       check the handler's output is sane when it lands.
+  **Until step 1 is done, `/etc/systemd/system` still holds the BROKEN pre-fix copy of the
+  handler** (see below) — the repo is fixed, the installed unit is not.
+
+**A defect was found in the handler on install, and only because the journal was read.**
+systemd logged `nexus-drift-failure.service:28: Ignoring unknown escape sequences`. `&&`
+had been over-escaped as `\&\&`; systemd needs no escaping for `&` in an Exec line, so the
+backslashes survived into the shell string and the alert would have printed
+`cd /home/orcab/nexus/terraform \&\& terraform plan -lock=false` — which does **nothing at
+all** if pasted (`cd dir \&\& echo REACHED` prints no REACHED and exits 0, silently).
+Every other line was correct, so the alert would still have fired and told the truth; what
+was dead was the one command it hands you to investigate with. Fixed in commit 103696e.
+**The lesson is the general one: a broken line inside an alert survives indefinitely
+because the alert is the thing nobody watches succeed.** Same family as
+verify_secretkey.sh and the docker-exec password check — a check nobody has seen fail.
 
 **Honest limits, stated on the page itself:** "alert" is a journal entry plus a red
 dashboard, **not a pager** (this box has no mail transport or push channel). And because
@@ -1010,6 +1053,26 @@ before enabling, or `-auto-approve` runs unattended against live tenants.
 Until then, every apply is run by a human from the node. That is the honest delivery model.
 
 ## Recently completed
+- **Drift detector INSTALLED, and its first unattended run PROVEN (2026-08-03).** Units
+  copied to `/etc/systemd/system/` and `nexus-drift.timer` enabled at 22:54; backend
+  restarted 22:55:10 (after `drift.py`'s 21:57:34 mtime, so the new code is genuinely in
+  the running process). First scheduled run 23:02:23 -> 23:02:30, `VERDICT: CLEAN`,
+  `Result=success`, `ExecMainStatus=0`. Journal excerpt and why the scheduled path proves
+  more than a manual run are under STOPPED HERE.
+  Verified by (all six):
+    journalctl -u nexus-drift.service     -> VERDICT: CLEAN, Deactivated successfully
+    systemctl show ... Result/ExecMainStatus -> success / 0
+    systemctl list-timers nexus-drift     -> fired 23:02:23, next 00:00:55
+    curl localhost:8000/api/infra/drift   -> 200, ok:true, verdict CLEAN (was 404 pre-restart)
+    curl localhost:8000/api/infra/cost    -> the correct eight tenants (REAL_TENANTS live)
+    curl localhost:3000/drift             -> 200
+  **What this does NOT establish — do not let the green run imply it:** the `OnFailure=`
+  path has never fired and `nexus-drift-failure.service` has never been started. See the
+  ALERT PATH IS NOT PROVEN block under STOPPED HERE before claiming the platform will tell
+  you when drift appears.
+  **Handler defect found and fixed the same night, commit 103696e** — an over-escaped
+  `\&\&` that made the alert's own remediation command a no-op. It was caught by READING
+  THE JOURNAL after the first run, not by any test, because nothing exercises the handler.
 - **helpinghearts relabel APPLIED (2026-08-03) — the last thing between the drift detector
   and a CLEAN verdict.** A real `terraform apply` against a LIVE tenant's NetworkPolicy and
   ResourceQuota, from a saved plan, with the plan reviewed leaf-by-leaf from
