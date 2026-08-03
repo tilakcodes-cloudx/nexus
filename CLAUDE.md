@@ -1,6 +1,6 @@
 # NEXUS — Project Context for Claude Code
 
-## STOPPED HERE (2026-08-02)
+## STOPPED HERE (2026-08-03)
 **Phases 1 and 6 are CLOSED.** Phase 6 is done in both halves:
 - **Isolation:** all EIGHT tenants (ssmrv, demo2, tilak, chaitanya, umbrella, testing, jb,
   rahul) carry a NetworkPolicy AND a ResourceQuota, all codified in Terraform, all
@@ -59,11 +59,42 @@ over nothing, i.e. hard rule #2. What was done instead closes the actual exposur
 credential committed to git) and rotates it. Revisit the Secret only when the backend
 itself moves into k3s; at that point settings.py needs no change, only the env source.
 
-**Phase 3 IN PROGRESS — scale-to-zero. Steps 1-3 done 2026-08-02; mechanism NOT chosen.**
-Baseline, wake-path analysis, mechanism options and test design were produced first; the
-approved order was (1) diagnose Traefik restarts, (2) add the Traefik scrape, (3) measure
-cold-request behaviour on a throwaway tenant. All three are done. NOTHING has been
-installed — no KEDA, no controller. That decision is deliberately still open.
+**Phase 4 is CLOSED — backups & restore, DONE AND VERIFIED (2026-08-02).** Commits 29e7956
+and 293eac1. `pg_dump -Fc` of `nexus_core` on a timer, plus the two .env files; off-box copy
+to **Google Drive via rclone remote `gdrive`**. **Restore was PROVEN by an actual test
+restore, not asserted** — that is what closes the phase under the verification standard.
+**Off-box target is Google Drive, NOT R2 — and that was a forced change, not a preference.**
+R2 was specced and written up first, then abandoned at the credential step: creating an R2
+bucket requires a Cloudflare account with a **payment method**, and none was available.
+Drive is free with no card and its 15 GB free tier dwarfs the ~10 MB steady state
+(730 KB/run x 14 days). Nothing in backup-nexus.sh is R2- or S3-specific, so retargeting was
+a remote-name change only. Details, the `drive.file` scope trap, and both paths are under
+Known issues and in `nexus-ops/GDRIVE-SETUP.md`. Three backup gaps are deliberately accepted
+(Prometheus TSDB, k3s SQLite datastore, point-in-time recovery) — see BACKUP GAPS under
+Known issues before treating any of them as an oversight.
+
+**Phase 3 — metrics half LIVE, scale-to-zero half PAUSED (2026-08-03). Cost dashboard
+BUILT.** The phase split cleanly in two and the halves ended in different places:
+- **Metrics pipeline: LIVE AND PROVEN.** The Traefik PodMonitor is scraping, verified by
+  counter movement rather than by object existence (details in Step 2 below). This is the
+  part that other work now depends on — the cost dashboard reads it.
+- **Scale-to-zero mechanism: DELIBERATELY PAUSED, not deferred by neglect.** Steps 1-3
+  below were completed and NOTHING was installed — no KEDA, no controller, no in-path
+  component. Two reasons, both evidence-backed:
+    1. **The economics are net-negative at this scale.** All eight tenants together draw
+       ~2.6 millicores and ~90 MiB at idle (measured, see the cost dashboard). There is
+       essentially nothing to reclaim. The whole node costs Rs 733-769/month; scaling
+       idle tenants to zero would save a fraction of an already-negligible number while
+       adding a component to operate, monitor and debug. **Honest scoping note: no formal
+       savings calculation was performed.** The decision rests on the magnitude being
+       obviously too small to justify the complexity, not on a computed break-even.
+    2. **The per-tenant 503 blind spot** (the DECISIVE FINDING below) means a
+       metrics-polling controller cannot see a request arrive for a sleeping tenant. Any
+       viable mechanism must be in-path, which is a materially bigger change than the
+       polling controller originally scoped.
+  **Revisit when tenants carry heavier workloads** — the moment per-tenant idle draw is
+  large enough that reclaiming it matters, the trade flips. Until then, installing a
+  scale-to-zero component would be building machinery to optimise a rounding error.
 
 - **Step 1 — Traefik restart loop: THERE IS NO LOOP.** Boot-correlated, not a fault. See
   the Known gotcha. Verdict: Traefik is a stable foundation; the real finding was that the
@@ -111,7 +142,78 @@ but CANNOT tell that a request arrived for a sleeping tenant, or which tenant it
 This substantially weakens the "custom idle-controller" option and favours an in-path
 component that sees the request itself. **Do not re-derive this — it was measured.**
 
-NEXT: **choose the scale-to-zero mechanism** with the above in hand, then cost accounting.
+**COST ACCOUNTING — BUILT AND LIVE at `/cost` (2026-08-03). Commit 84eb3e5.**
+The AWS-equivalent-cost dashboard, second half of Phase 3. Shape is one Django endpoint
+(`/api/infra/cost`), one page (`nexus-frontend/app/cost/page.jsx`), one checked-in price
+file (`backend/infra/aws_prices.json`). **No new components** — nothing installed, no new
+pod, no exporter, no scrape config. The backend runs on the host so it reaches Prometheus
+directly; the view is one more entry in the existing `infra/views.py` pattern.
+
+**The headline is a RANGE, never a single number: $51.75 - $259.86/month** for the same
+eight tenants — a 5.0x spread driven entirely by one modelling choice, not by measurement
+error. Three models, all rendered side by side:
+| model | shape | priced from | total/mo |
+|-------|-------|-------------|----------|
+| A | 8 x t4g.nano, no Kubernetes | measured actual | $51.75 |
+| C | 1 x t4g.large + EKS | measured actual | $141.10 |
+| B-arm | Fargate at declared requests | **reservation** | $193.22 |
+| B-x86 | Fargate at declared requests | **reservation** | $259.86 |
+Shared lines: RDS $17.95, ALB $17.45, EKS $73.00 (its own line, never folded into compute).
+
+**Prices are a COMMITTED SNAPSHOT, not a runtime fetch** — a runtime fetch breaks when this
+node's internet does and silently serves stale numbers if AWS reshapes a URL. Every entry
+in aws_prices.json carries the publication_date AWS stamped on the source document plus the
+exact URL, and the page renders those dates. **Sourcing gotcha worth keeping:**
+aws.amazon.com pricing pages render their tables from JavaScript and scrape to prose with
+NO NUMBERS. Use the two machine-readable feeds instead — the Price List Bulk API
+(`https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/<SERVICE>/current/ap-south-1/index.json`)
+and the JSON feed the EC2 page itself reads (b0.p.awsstatic.com). Both are gzipped;
+`curl --compressed` is required or json.load dies on byte 0x8b. Refresh commands are in the
+`_refresh_commands` key of the price file.
+
+**All thirteen honesty checkpoints (H1-H13) are implemented AND RENDERED**, not narrated in
+prose somewhere. The ones with teeth:
+- **H1** — every model card states its side as a chip: "priced at measured actual" or
+  "priced at reservation". No total renders without one.
+- **H2** — memory and CPU over-reservation ALWAYS appear together, memory first and
+  visually dominant because memory is what sizes a real instance. **The CPU ratio is NOT
+  hardcoded at 507x and must not be.** It is live and unstable — 305-323x observed within
+  one hour — because idle CPU is ~2.6 millicores and the denominator is noise. Memory holds
+  at 11.4x. Quoting the CPU figure alone implies headroom memory will not support.
+- **H3** — at HPA max the 8 tenants declare 4.0 cores against a 4.0-core node = **100%**.
+  The projection panel REFUSES to project NEXUS past 8 tenants rather than quoting a number
+  this hardware cannot deliver.
+- **H4** — both free-tier cases side by side: legacy 12-month (accounts before 2025-07-15)
+  and credit-based $100+$100 over 6 months (accounts after). Silently picking the flattering
+  one is exactly the failure this file exists to prevent.
+- **H5** — NEXUS inputs are DECLARED, not measured, and labelled so, with arithmetic inline
+  (Rs 15,000 / 24 = Rs 625/mo hardware; 25 W x 24 h x 30 d = 18 kWh x Rs 6-8 = Rs 108-144).
+  **One assumption was required beyond those supplied: 25 W draw**, needed to turn a Rs/kWh
+  tariff into a bill. Nothing on this node reports wattage. Flagged as an assumption.
+- **H8** — measured availability is ON the dashboard: **53.6% over 22 days**, 29 reboots,
+  247 h down, 9.9 h mean uptime per boot, from `journalctl --list-boots` (no sudo). Three
+  boot records carried RTC timestamps predating the previous shutdown (the documented
+  stale-clock gotcha); those are clamped to the prior boot's end, which counts their gaps as
+  zero — so **the figure UNDERSTATES downtime**. The page says so.
+- **H13** — tenant aggregation uses an EXPLICIT allowlist, not a `tenant-` prefix match.
+  `coldtest` and `restoretest` were torn down but their Prometheus series outlive the
+  namespaces; a prefix match would fold two dead tenants into every aggregate and inflate
+  the bill by 25%. Adding a real tenant is a one-line edit to `REAL_TENANTS` in views.py —
+  **this is the same manual step as the isolation gap, and just as easy to forget.**
+
+Egress is deliberately absent from every total; per-tenant byte counts inherit every defect
+of the request counters (peak 10 requests per tenant per WEEK, all probes; series destroyed
+rather than reset on reboot; 1-week retention). The omission is stated on the page.
+
+**No silent zeros (hard rule #2):** if Prometheus or kubectl is unreachable the endpoint
+returns `ok:false` with the real error and the page renders THAT instead of numbers.
+
+Verified: `django check` 0 issues; `reverse('infra-cost')` resolves; `next build` clean
+(/cost 7.78 kB); 10/10 frontend routes 200 after the Nav change; 4/4 infra endpoints 200;
+8/8 tenant sites 200 through Traefik.
+
+NEXT: Phase 5 (file/media storage) or Phase 7 (front-end polish). Scale-to-zero stays
+paused until tenant workloads justify it — see the Phase 3 note above.
 
 ## What this is
 NEXUS is a self-hosted, multi-tenant cloud platform ("the AWS experience on your own
@@ -147,6 +249,10 @@ If something is synthetic, it is labelled as such in the UI.**
   the tenant workloads themselves.
 - **Monitoring:** metrics-server + kube-prometheus-stack (Prometheus, Grafana, Alertmanager,
   kube-state-metrics, node-exporter) in the `monitoring` ns. Working — see Recently completed.
+  **EXCEPT node-exporter, whose scrape target is DOWN (2026-08-03) — there are currently NO
+  host-level CPU/memory series. Do not assume `node_*` metrics exist.** See Known issues.
+  Prometheus retention is **1 week** (`storage.tsdb.retention.time: 1w`), so no query can
+  produce a monthly aggregate, and this node's ~daily reboots gap every longer window.
   Traefik metrics are scraped via `monitoring/traefik-podmonitor.yaml` (added 2026-08-02).
   **It is a PodMonitor, NOT a ServiceMonitor, and that is not a style choice** — the
   kube-system `traefik` Service exposes ONLY `web`(80) and `websecure`(443). The metrics
@@ -317,6 +423,43 @@ For now: keep both, patch to parity when needed. Any manual kubectl delete can r
 Terraform state — reconcile when it happens.
 
 ## Known issues — scheduled work (do NOT fix mid-sprint; slotted into phases)
+- **node-exporter is DOWN and has been for a while — NOT diagnosed (found 2026-08-03).**
+  The scrape target `serviceMonitor/monitoring/kube-prometheus-stack-prometheus-node-exporter/0`
+  reports `health: down`, `lastError: Get "http://192.168.31.100:9100/metrics": context
+  deadline exceeded`. **Consequence: there are NO host-level CPU/memory/power series in
+  Prometheus.** `count(node_memory_MemTotal_bytes)` returns 0 right now; only 3 series
+  survive over 7d. This BLOCKS the host-utilisation row on the cost dashboard (rendered
+  there as `BLOCKED`, not faked) and would block any future host-level cost or capacity
+  work.
+  What makes it strange, and what NOT to re-derive:
+    - The pod is healthy — `Running 1/1`, `hostNetwork: true`, listening on `*:9100`.
+    - **From the host both addresses answer 200**: `curl http://192.168.31.100:9100/metrics`
+      and `http://192.168.31.131:9100/metrics` both succeed. Both IPs are live on `wlp2s0`
+      and the k8s node InternalIP is registered as `192.168.31.100`.
+    - So it is reachable from the node but times out from inside the Prometheus pod. That
+      points at pod -> host-IP networking (flannel/cni routing), NOT at node-exporter being
+      broken. **Do not start by restarting node-exporter — it is not the thing that is
+      failing.**
+    - It is NOT the Traefik `:9100` metrics port: Traefik declares 9100 as a CONTAINER port
+      with no hostPort, so there is no host-level conflict. Checked, ruled out.
+  Needs its own investigation. Low priority only because nothing tenant-facing depends on
+  it — but it is the reason the cost dashboard cannot show host utilisation or a measured
+  wattage, and the 25 W figure there is an assumption purely because of this.
+- **Uncommitted work predating 2026-08-03 — needs a DECISION, not a commit.** Two things
+  sit dirty in the working tree and were deliberately left out of commit 84eb3e5 because
+  they are not that change's business:
+    - `backend/tenants/k8s_provisioner.py` — **171 insertions, 5 deletions.** Believed to be
+      the isolation-gap fix (making the Django provisioning path emit NetworkPolicy +
+      ResourceQuota so new tenants stop arriving un-isolated — see the structural gap below).
+      **It has NOT been reviewed, tested or verified in any session recorded here.** Do not
+      commit it on the assumption that it works. Either review + prove it against a
+      throwaway tenant (create one, check `kubectl get netpol,resourcequota -n tenant-<t>`,
+      tear it down), or `git checkout` it and redo the fix deliberately in the dual-path
+      convergence phase. **Leaving it dirty indefinitely is the worst option** — it will
+      eventually get swept into an unrelated commit.
+    - `package-lock.json` — untracked at repo root. Decide whether the frontend's lockfile
+      belongs in git (it normally does) or whether this one is an artefact of a stray npm
+      run in the wrong directory. Check it is the file you think it is before adding.
 - **Off-box backup target is GOOGLE DRIVE, not R2 (changed 2026-08-02).** R2 was
   specced and written up first, then abandoned at the credential step: creating an R2
   bucket requires a Cloudflare account with a **payment method**, and none was
@@ -340,6 +483,12 @@ Terraform state — reconcile when it happens.
   and add `client_id`/`client_secret` to the `[gdrive]` remote
   (https://rclone.org/drive/#making-your-own-client-id). Do it before the warning
   becomes an outage.
+    - **STATUS as of 2026-08-03: the dedicated client_id has NOT been created.** Still
+      running on rclone's shared one, still printing the NOTICE on every run. This is a
+      dated deadline, not an open-ended nice-to-have — "during 2026" means the off-box
+      leg has under five months of guaranteed life. It is the single highest-value
+      unstarted item in the backup story, because Phase 4 is otherwise CLOSED and proven,
+      and this is the one thing that can silently un-close it.
     - Operationally relevant: that NOTICE goes to **stderr**, verified empirically.
       The script's `rclone ls | wc -l` file-count gate redirects `2>/dev/null` so the
       NOTICE cannot be miscounted as a file. If that redirect is ever removed, a
@@ -459,7 +608,24 @@ Terraform state — reconcile when it happens.
    Scope note: delivered WITHOUT k8s Secrets, on purpose — neither the backend nor
    postgres runs in k8s, so a Secret would have had no reader. See STOPPED HERE.)
 3. Scale-to-zero + cost accounting (AWS-equivalent-cost dashboard).
+   Scope: **SPLIT — cost accounting DONE 2026-08-03, scale-to-zero PAUSED on purpose.**
+   Cost dashboard is live at `/cost` (commit 84eb3e5), three-model range
+   $51.75-$259.86/mo, H1-H13 honesty checkpoints rendered. Traefik metrics pipeline is
+   live and proven. Scale-to-zero mechanism was NOT chosen and NOTHING was installed —
+   the economics are net-negative at ~2.6 millicores of total idle draw, and the
+   per-tenant 503 blind spot rules out the cheap polling-controller option. Revisit when
+   tenant workloads are heavy enough that reclaiming idle capacity is worth a component.
+   Full reasoning in STOPPED HERE. **This phase is deliberately NOT marked closed** — the
+   scale-to-zero half is parked, not delivered, and calling it done would be the same
+   green-over-nothing failure as hard rule #2.
 4. Backups & restore — scheduled per-tenant schema dumps + one-click restore.
+   Scope: **DONE 2026-08-02 and CLOSED.** pg_dump -Fc of nexus_core on a timer + both
+   .env files, off-box to Google Drive via rclone (`gdrive:`), **restore proven by an
+   actual test restore**. R2 was specced first and abandoned — it needs a Cloudflare
+   account with a payment method. Three gaps deliberately accepted (Prometheus TSDB, k3s
+   SQLite datastore, point-in-time recovery) — see BACKUP GAPS under Known issues.
+   RISK: rclone's shared Google Drive client_id retires during 2026 and the dedicated
+   replacement has NOT been created — this can silently un-close the phase.
 5. File/media storage — writable per-tenant volume (also solves large media like videos).
 6. Isolation + CI/CD security gates — NetworkPolicy+quotas for all tenants (canary on demo2
    first), verify SAST/SCA/IaC scanning fail builds on findings.
@@ -640,6 +806,42 @@ before enabling, or `-auto-approve` runs unattended against live tenants.
 Until then, every apply is run by a human from the node. That is the honest delivery model.
 
 ## Recently completed
+- **AWS cost-comparison dashboard BUILT (2026-08-03) — Phase 3 cost-accounting half,
+  commit 84eb3e5, merged to main.** Live at `/cost` (nav `07 Cost`, super-admin only).
+  Backups: `backend/infra/views.py.bak-20260803-092546`, `urls.py.bak-...`,
+  `lib/api.js.bak-...`, `CLAUDE.md.bak-20260803-104844`.
+  Six files, 1333 insertions: new `backend/infra/aws_prices.json` and
+  `nexus-frontend/app/cost/page.jsx`; `cost_report()` appended to infra/views.py;
+  one line each in infra/urls.py, lib/api.js, components/Nav.jsx (Orca renumbered 07 -> 08).
+  Full design, the three models, the sourcing gotcha and all H1-H13 checkpoints are
+  documented under STOPPED HERE — do not re-derive them.
+  **Deliberately EXCLUDED from that commit and still dirty:**
+  `backend/tenants/k8s_provisioner.py` (171 insertions, unreviewed) and
+  `package-lock.json` (untracked). Both predate the session. See Known issues.
+  Verified by (all six):
+    django check                      -> 0 issues
+    reverse('infra-cost')             -> /api/infra/cost, resolves to the view
+    next build                        -> clean, /cost 7.78 kB
+    10 frontend routes                -> 200 (Nav change touches every page)
+    4 infra endpoints                 -> 200 (metrics, tenants, nodes, cost)
+    8/8 tenant sites via Traefik      -> 200
+  **Honest notes on how it went, worth keeping:**
+    - **The backend did NOT need a restart** — uvicorn is running with reload and picked
+      the new view up on its own (live 200 on /api/infra/cost before any restart). Only
+      the frontend needed `sudo systemctl restart nexus-frontend`, run by a human because
+      sudo still cannot authenticate non-interactively from the agent shell. Worth
+      remembering against the Phase 2 step 3 outage: that one hurt precisely because the
+      restart was assumed to be automatic and was not.
+    - **No screenshot was produced and none is possible today.** There is no browser on
+      this node and no browser tooling in the agent session. The page was verified by
+      rendering the live `/api/infra/cost` response and by route/status checks, NOT by
+      looking at it. If a visual regression matters later, that gap has to be closed
+      first — installing a headless browser is the only route and it is a real new
+      component, so it needs its own decision.
+    - **The 507x CPU over-reservation figure from 2026-08-02 is NOT reproducible and was
+      not hardcoded.** Re-measured at 305-323x across one hour. Idle CPU is ~2.6
+      millicores total, so the ratio's denominator is noise. Memory (11.4x) is stable and
+      is the figure to quote. The dashboard renders live values and says this in amber.
 - **DB password rotated + plaintext removed from both compose files (2026-08-02) —
   Phase 2 step 3, DONE AND VERIFIED LIVE. Phase 2 is now CLOSED.**
   Backups: `backend/.env.bak-20260802-194211` (holds the DEAD old password, chmod 600),
