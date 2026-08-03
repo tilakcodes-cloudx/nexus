@@ -331,3 +331,559 @@ def drain(request):
         return Response({'ok': True, 'message': f'draining {node} — watch pods evict live'})
     except Exception as e:
         return Response({'ok': False, 'error': str(e)}, status=200)
+
+
+# ==============================================================================
+# AWS cost comparison  (Phase 3, second half)
+# ==============================================================================
+# Design constraints that are NOT negotiable in this view — each one exists
+# because getting it wrong makes the dashboard dishonest rather than merely
+# wrong:
+#
+#   * Every comparison line records WHICH SIDE it prices from — 'reservation'
+#     or 'measured'. A number without that label is not shippable.
+#   * CPU and memory over-reservation travel together, always. CPU alone
+#     (507x) implies headroom that memory (11.4x) will not support.
+#   * No silent zeros. If Prometheus is unreachable this endpoint returns
+#     ok:False with the real error. It never falls back to 0 and renders
+#     green over nothing (hard rule #2).
+#   * Egress is deliberately absent from every total. See EGRESS_NOTE.
+# ==============================================================================
+
+import os
+import re
+import datetime
+import urllib.request
+import urllib.parse
+
+PRICES_PATH = os.path.join(os.path.dirname(__file__), 'aws_prices.json')
+
+# Prometheus clusterIP. Overridable because a Service recreate changes it;
+# the default is the address verified reachable from this host.
+PROM_URL = os.environ.get('NEXUS_PROM_URL', 'http://10.43.187.234:9090')
+
+# ---------------------------------------------------------------------------
+# H13 — the tenant allowlist is EXPLICIT, not a 'tenant-' prefix match.
+#
+# Prometheus still carries series for tenant-coldtest (the Phase 3 cold-start
+# throwaway) and tenant-restoretest (the Phase 4 restore proof). Both namespaces
+# are long gone; their metrics are not. A prefix match would silently fold two
+# dead tenants into every per-tenant aggregate and inflate the AWS-equivalent
+# bill by 25%. Matching by name means a deleted tenant drops out and a NEW
+# tenant is a visible one-line edit here rather than an invisible drift.
+# ---------------------------------------------------------------------------
+REAL_TENANTS = ['chaitanya', 'demo2', 'jb', 'rahul', 'ssmrv', 'testing', 'tilak', 'umbrella']
+EXCLUDED_TENANTS = ['coldtest', 'restoretest']  # torn down; metrics outlive the namespace
+
+EGRESS_NOTE = (
+    'Egress is NOT in any total. Per-tenant byte counts exist '
+    '(traefik_service_responses_bytes_total) but inherit every defect of the '
+    'request counters — near-zero synthetic traffic, series destroyed on every '
+    'reboot, 1-week retention. Pricing egress off unusable data would be worse '
+    'than omitting it.'
+)
+
+
+def _load_prices():
+    with open(PRICES_PATH, 'r') as fh:
+        return json.load(fh)
+
+
+def _prom(query):
+    """One instant query. Raises on failure — callers must not swallow it."""
+    url = PROM_URL + '/api/v1/query?' + urllib.parse.urlencode({'query': query})
+    with urllib.request.urlopen(url, timeout=10) as r:
+        payload = json.loads(r.read().decode())
+    if payload.get('status') != 'success':
+        raise RuntimeError('prometheus returned status=%s' % payload.get('status'))
+    return payload['data']['result']
+
+
+def _prom_by_namespace(query):
+    out = {}
+    for row in _prom(query):
+        ns = row['metric'].get('namespace')
+        if ns:
+            out[ns] = float(row['value'][1])
+    return out
+
+
+def _boot_history():
+    """
+    Real availability, from the journal — the H8 input.
+
+    `journalctl --list-boots` needs no sudo. The RTC-stale trap documented in
+    CLAUDE.md is handled: some boots report a start time from months earlier
+    because the clock is read before NTP corrects it. Those rows are clamped to
+    the previous boot's end rather than dropped, so the downtime they represent
+    is counted as zero instead of as a negative gap.
+    """
+    r = subprocess.run(['journalctl', '--list-boots', '--no-pager'],
+                       capture_output=True, text=True, timeout=20)
+    if r.returncode != 0:
+        raise RuntimeError('journalctl failed: %s' % r.stderr.strip()[:200])
+
+    pat = re.compile(r'\s*(-?\d+)\s+(\S+)\s+'
+                     r'(\w{3} [\d-]+ [\d:]+ \w+)\s+(\w{3} [\d-]+ [\d:]+ \w+)\s*$')
+    rows = []
+    for line in r.stdout.strip().splitlines():
+        m = pat.match(line)
+        if not m:
+            continue
+        fmt = '%a %Y-%m-%d %H:%M:%S %Z'
+        rows.append((int(m.group(1)),
+                     datetime.datetime.strptime(m.group(3), fmt),
+                     datetime.datetime.strptime(m.group(4), fmt)))
+    if not rows:
+        raise RuntimeError('journalctl --list-boots returned no parseable rows')
+
+    rows.sort(key=lambda x: x[0])
+    clean, stale = [], 0
+    for idx, start, end in rows:
+        if clean and start < clean[-1][2]:
+            stale += 1
+            clean.append((idx, clean[-1][2], end))   # clamp; RTC read before NTP
+        else:
+            clean.append((idx, start, end))
+
+    span = clean[-1][2] - clean[0][1]
+    up = sum((e - s for _, s, e in clean), datetime.timedelta())
+    span_h = span.total_seconds() / 3600.0
+    up_h = up.total_seconds() / 3600.0
+
+    return {
+        'window_start': clean[0][1].isoformat(),
+        'window_end': clean[-1][2].isoformat(),
+        'span_hours': round(span_h, 1),
+        'span_days': span.days,
+        'uptime_hours': round(up_h, 1),
+        'downtime_hours': round(span_h - up_h, 1),
+        'availability_pct': round(up_h / span_h * 100, 2) if span_h else None,
+        'boots': len(clean),
+        'rtc_stale_clamped': stale,
+        'mean_uptime_hours_per_boot': round(up_h / len(clean), 1),
+        'source': 'journalctl --list-boots (no sudo required)',
+    }
+
+
+def _declared_requests():
+    """Declared CPU/memory requests per tenant, summed over replicas."""
+    r = _kubectl(['get', 'deploy', '-A', '-o', 'json'], timeout=20)
+    if not r or r.returncode != 0:
+        raise RuntimeError('kubectl get deploy failed: %s'
+                           % ((r.stderr.strip()[:200]) if r else 'no result'))
+    out = {}
+    for item in json.loads(r.stdout).get('items', []):
+        ns = item['metadata']['namespace']
+        if not ns.startswith('tenant-'):
+            continue
+        schema = ns[len('tenant-'):]
+        if schema not in REAL_TENANTS:            # H13
+            continue
+        replicas = item['spec'].get('replicas') or 0
+        cpu_m = mem_mi = 0
+        for c in item['spec']['template']['spec'].get('containers', []):
+            req = (c.get('resources') or {}).get('requests') or {}
+            cpu_m += _cpu_to_millicores(req.get('cpu', '0'))
+            mem_mi += _mem_to_mib(req.get('memory', '0'))
+        out[schema] = {
+            'replicas': replicas,
+            'cpu_millicores_per_pod': cpu_m,
+            'mem_mib_per_pod': mem_mi,
+            'cpu_millicores_total': cpu_m * replicas,
+            'mem_mib_total': mem_mi * replicas,
+        }
+    return out
+
+
+def _cpu_to_millicores(v):
+    v = str(v)
+    if v.endswith('m'):
+        return float(v[:-1])
+    return float(v or 0) * 1000
+
+
+def _mem_to_mib(v):
+    v = str(v)
+    units = {'Ki': 1 / 1024.0, 'Mi': 1.0, 'Gi': 1024.0, 'K': 1 / 1024.0,
+             'M': 1000000 / 1048576.0, 'G': 1000000000 / 1048576.0}
+    for suf, mult in units.items():
+        if v.endswith(suf):
+            return float(v[:-len(suf)]) * mult
+    return float(v or 0) / 1048576.0
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def cost_report(request):
+    """
+    AWS-equivalent cost for the tenants actually running on this node.
+
+    Returns LIVE measurements, dated list prices, and three separately-labelled
+    models. Anything that cannot be measured is returned with an explicit
+    status string rather than a number.
+    """
+    try:
+        prices = _load_prices()
+    except Exception as e:
+        return Response({'ok': False, 'stage': 'prices',
+                         'error': 'could not load aws_prices.json: %s' % e}, status=200)
+
+    # ---- LIVE: measured usage -------------------------------------------
+    ns_filter = '|'.join('tenant-%s' % t for t in REAL_TENANTS)   # H13, explicit
+    try:
+        cpu = _prom_by_namespace(
+            'sum by (namespace) (rate(container_cpu_usage_seconds_total{'
+            'namespace=~"%s",container!=""}[5m]))' % ns_filter)
+        mem = _prom_by_namespace(
+            'sum by (namespace) (container_memory_working_set_bytes{'
+            'namespace=~"%s",container!=""})' % ns_filter)
+    except Exception as e:
+        # No silent zeros. A dead Prometheus must look dead.
+        return Response({'ok': False, 'stage': 'prometheus',
+                         'prom_url': PROM_URL,
+                         'error': 'Prometheus query failed: %s' % e}, status=200)
+
+    try:
+        declared = _declared_requests()
+    except Exception as e:
+        return Response({'ok': False, 'stage': 'kubectl', 'error': str(e)}, status=200)
+
+    tenants = []
+    for t in REAL_TENANTS:
+        ns = 'tenant-%s' % t
+        d = declared.get(t, {})
+        m_cpu = cpu.get(ns)
+        m_mem = mem.get(ns)
+        tenants.append({
+            'schema': t,
+            'namespace': ns,
+            'measured_cpu_cores': m_cpu,
+            'measured_cpu_millicores': round(m_cpu * 1000, 4) if m_cpu is not None else None,
+            'measured_mem_mib': round(m_mem / 1048576.0, 1) if m_mem is not None else None,
+            'declared_replicas': d.get('replicas'),
+            'declared_cpu_millicores': d.get('cpu_millicores_total'),
+            'declared_mem_mib': d.get('mem_mib_total'),
+        })
+
+    n = len(REAL_TENANTS)
+    meas_cpu_cores = sum(v for v in cpu.values())
+    meas_mem_mib = sum(v for v in mem.values()) / 1048576.0
+    decl_cpu_m = sum(d['cpu_millicores_total'] for d in declared.values())
+    decl_mem_mib = sum(d['mem_mib_total'] for d in declared.values())
+
+    # ---- H2: the two ratios, always together ----------------------------
+    over = {
+        'memory_x': round(decl_mem_mib / meas_mem_mib, 1) if meas_mem_mib else None,
+        'cpu_x': round((decl_cpu_m / 1000.0) / meas_cpu_cores, 0) if meas_cpu_cores else None,
+        'lead_with': 'memory',
+        'note': (
+            'Memory leads because memory is what actually sizes a real instance. '
+            'The CPU ratio is the larger and more flattering number, and quoting it '
+            'alone implies headroom that memory will not support: sizing from 507x '
+            'suggests this node holds thousands of tenants. It does not.'
+        ),
+    }
+
+    # ---- H3: the reservation ceiling ------------------------------------
+    r = _kubectl(['get', 'node', '-o', 'json'], timeout=15)
+    node_cpu_cores = node_mem_mib = None
+    if r and r.returncode == 0:
+        items = json.loads(r.stdout).get('items', [])
+        if items:
+            cap = items[0]['status']['capacity']
+            node_cpu_cores = float(cap.get('cpu', 0))
+            node_mem_mib = _mem_to_mib(cap.get('memory', '0'))
+
+    hpa_max = 10
+    per_pod_cpu_m = (decl_cpu_m / sum(d['replicas'] for d in declared.values())
+                     if declared else 0)
+    ceiling_cpu_cores = per_pod_cpu_m * hpa_max * n / 1000.0
+    ceiling = {
+        'hpa_max_replicas': hpa_max,
+        'cpu_cores_required_at_hpa_max': round(ceiling_cpu_cores, 2),
+        'node_cpu_cores': node_cpu_cores,
+        'node_mem_mib': round(node_mem_mib) if node_mem_mib else None,
+        'pct_of_node': round(ceiling_cpu_cores / node_cpu_cores * 100, 0) if node_cpu_cores else None,
+        'max_tenants_at_ceiling': int(node_cpu_cores / (per_pod_cpu_m * hpa_max / 1000.0))
+                                  if node_cpu_cores and per_pod_cpu_m else None,
+        'finding': (
+            'At HPA max the eight tenants declare exactly 100%% of this node\'s CPU. '
+            'NEXUS cannot currently honour its own autoscaling promise for all tenants '
+            'at once. Every projection past ~%d tenants is bounded by this, not by '
+            'measured idle usage.' % n
+        ),
+    }
+
+    # ---- Models ----------------------------------------------------------
+    H = prices['snapshot']['hours_per_month']
+    ec2 = prices['ec2_ondemand_linux_usd_hr']['ap-south-1']
+    fg = prices['fargate_usd']
+    rds = prices['rds_postgresql_usd_hr']
+    alb = prices['alb_usd']
+    eks = prices['eks_usd']
+
+    rds_mo = rds['db.t4g.micro']['single_az'] * H + 20 * rds['storage_gp3_usd_gb_month']['single_az']
+    alb_mo = alb['per_alb_hour'] * H          # LCU ~ 0 at measured traffic
+    eks_mo = eks['control_plane_cluster_hour'] * H
+
+    # Model B: the Fargate floor (0.25 vCPU / 0.5 GB) is above what NEXUS
+    # declares, so the floor sets the price. Recorded explicitly.
+    pod_cpu_vcpu = per_pod_cpu_m / 1000.0
+    pod_mem_gb = (decl_mem_mib / sum(d['replicas'] for d in declared.values())) / 1024.0 \
+                 if declared else 0
+    task_vcpu = max(fg['min_task_vcpu'], pod_cpu_vcpu)
+    task_gb = max(fg['min_task_gb'], pod_mem_gb)
+    floor_binds = task_vcpu > pod_cpu_vcpu or task_gb > pod_mem_gb
+    replicas_total = sum(d['replicas'] for d in declared.values())
+
+    def fargate_total(arch):
+        per_task_hr = task_vcpu * fg[arch]['vcpu_hour'] + task_gb * fg[arch]['gb_hour']
+        return per_task_hr * H * replicas_total, per_task_hr
+
+    fg_arm_mo, fg_arm_hr = fargate_total('arm')
+    fg_x86_mo, fg_x86_hr = fargate_total('x86')
+
+    models = [
+        {
+            'id': 'A',
+            'name': 'One small VM per tenant',
+            'shape': '%d x t4g.nano (2 vCPU / 0.5 GiB)' % n,
+            'priced_from': 'measured',                                   # H1
+            'priced_from_label': 'vs AWS priced at measured actual',
+            'priced_from_detail': (
+                't4g.nano is chosen because 0.5 GiB comfortably covers the '
+                '%.0f MiB this platform actually uses per tenant. This is the '
+                'naive answer: it is not Kubernetes, so it carries no EKS fee.'
+                % (meas_mem_mib / n)
+            ),
+            'compute_usd_mo': round(ec2['t4g.nano']['price'] * H * n, 2),
+            'eks_usd_mo': 0.0,
+            'eks_note': 'Not applicable — plain VMs, no Kubernetes control plane.',
+            'shared_usd_mo': round(rds_mo + alb_mo, 2),
+            'total_usd_mo': round(ec2['t4g.nano']['price'] * H * n + rds_mo + alb_mo, 2),
+            'caveat': 'Cheapest defensible fit. It is also not what NEXUS does — '
+                      'no orchestration, no autoscaling, no per-tenant isolation policy.',
+        },
+        {
+            'id': 'B-arm',
+            'name': 'Fargate at declared requests (ARM)',
+            'shape': '%d tasks @ %.2f vCPU / %.1f GB' % (replicas_total, task_vcpu, task_gb),
+            'priced_from': 'reservation',                                # H1
+            'priced_from_label': 'vs AWS priced at reservation',
+            'priced_from_detail': (
+                'Prices what NEXUS DECLARES (%.0fm CPU / %.0f MiB per pod, %d pods), '
+                'not what it uses. This is the fairest like-for-like: it is the '
+                'shape NEXUS actually ships.' % (per_pod_cpu_m,
+                                                 decl_mem_mib / replicas_total,
+                                                 replicas_total)
+            ),
+            'compute_usd_mo': round(fg_arm_mo, 2),
+            'eks_usd_mo': round(eks_mo, 2),
+            'shared_usd_mo': round(rds_mo + alb_mo, 2),
+            'total_usd_mo': round(fg_arm_mo + eks_mo + rds_mo + alb_mo, 2),
+            'caveat': 'Fargate floor of %.2f vCPU / %.1f GB %s — the floor sets this '
+                      'price, not the NEXUS spec.'
+                      % (fg['min_task_vcpu'], fg['min_task_gb'],
+                         'BINDS' if floor_binds else 'does not bind'),
+        },
+        {
+            'id': 'B-x86',
+            'name': 'Fargate at declared requests (x86)',
+            'shape': '%d tasks @ %.2f vCPU / %.1f GB' % (replicas_total, task_vcpu, task_gb),
+            'priced_from': 'reservation',                                # H1
+            'priced_from_label': 'vs AWS priced at reservation',
+            'priced_from_detail': 'Same shape as B-ARM on x86 rates — the upper bound '
+                                  'of the honest range.',
+            'compute_usd_mo': round(fg_x86_mo, 2),
+            'eks_usd_mo': round(eks_mo, 2),
+            'shared_usd_mo': round(rds_mo + alb_mo, 2),
+            'total_usd_mo': round(fg_x86_mo + eks_mo + rds_mo + alb_mo, 2),
+            'caveat': 'x86 is ~1.8x ARM for identical work. Quoting only this row '
+                      'would be cherry-picking against AWS.',
+        },
+        {
+            'id': 'C',
+            'name': 'One consolidated instance',
+            'shape': 't4g.large (2 vCPU / 8 GiB) — matches the node on memory',
+            'priced_from': 'measured',                                   # H1
+            'priced_from_label': 'vs AWS priced at measured actual',
+            'priced_from_detail': (
+                'Sized against what this node really is (%s vCPU / %s MiB) rather '
+                'than per-tenant reservations. t4g.large matches on memory with half '
+                'the vCPU; t4g.xlarge matches vCPU at $%.2f/mo.'
+                % (node_cpu_cores, round(node_mem_mib) if node_mem_mib else '?',
+                   ec2['t4g.xlarge']['price'] * H)
+            ),
+            'compute_usd_mo': round(ec2['t4g.large']['price'] * H, 2),
+            'eks_usd_mo': round(eks_mo, 2),
+            'shared_usd_mo': round(rds_mo + alb_mo, 2),
+            'total_usd_mo': round(ec2['t4g.large']['price'] * H + eks_mo + rds_mo + alb_mo, 2),
+            'caveat': 'Closest structural match to NEXUS today. Note the EKS control '
+                      'plane alone ($%.2f) exceeds the whole compute line.' % eks_mo,
+        },
+    ]
+
+    totals = [m['total_usd_mo'] for m in models]
+    fx = prices['snapshot']['fx']['usd_inr']
+    headline = {
+        'low_usd': min(totals),
+        'high_usd': max(totals),
+        'low_model': min(models, key=lambda m: m['total_usd_mo'])['id'],
+        'high_model': max(models, key=lambda m: m['total_usd_mo'])['id'],
+        'spread_x': round(max(totals) / min(totals), 1),
+        'low_inr': round(min(totals) * fx),
+        'high_inr': round(max(totals) * fx),
+        'driver': (
+            'The spread is not measurement error — it is one modelling choice. '
+            'Model A prices bare VMs against measured usage and skips the '
+            'Kubernetes control plane entirely; Model B prices Fargate tasks '
+            'against declared reservations and adds $%.2f/mo of EKS. Same eight '
+            'tenants, same month, %sx apart.'
+            % (eks_mo, round(max(totals) / min(totals), 1))
+        ),
+    }
+
+    # ---- NEXUS side (declared inputs, not measurements) -----------------
+    ni = prices['nexus_side_inputs']
+    hw, el, net = ni['hardware'], ni['electricity'], ni['internet']
+    kwh_mo = el['assumed_draw_watts'] * 24 * 30 / 1000.0
+    nexus = {
+        'hardware': {
+            'capital_inr': hw['capital_cost_inr'],
+            'months': hw['amortisation_months'],
+            'monthly_inr': hw['monthly_inr'],
+            'math': '₹%s ÷ %s months = ₹%s/month' % (
+                format(hw['capital_cost_inr'], ','), hw['amortisation_months'], hw['monthly_inr']),
+            'basis': hw['description'],
+            'rationale': hw['amortisation_rationale'],
+            'status': 'declared',
+        },
+        'electricity': {
+            'watts_assumed': el['assumed_draw_watts'],
+            'kwh_per_month': round(kwh_mo, 1),
+            'low_inr': round(kwh_mo * el['tariff_inr_per_kwh_low']),
+            'high_inr': round(kwh_mo * el['tariff_inr_per_kwh_high']),
+            'math': '%s W × 24 h × 30 d = %.1f kWh/mo × ₹%s–₹%s/kWh = ₹%d–₹%d/month' % (
+                el['assumed_draw_watts'], kwh_mo, el['tariff_inr_per_kwh_low'],
+                el['tariff_inr_per_kwh_high'],
+                round(kwh_mo * el['tariff_inr_per_kwh_low']),
+                round(kwh_mo * el['tariff_inr_per_kwh_high'])),
+            'tariff_basis': el['tariff_basis'],
+            'draw_basis': el['assumed_draw_basis'],
+            'status': el['estimated_note'],
+        },
+        'internet': {
+            'monthly_inr': net['monthly_inr'],
+            'wording': net['wording'],
+            'caveat': net['caveat'],
+            'status': 'declared',
+        },
+        'total_inr_low': hw['monthly_inr'] + round(kwh_mo * el['tariff_inr_per_kwh_low']),
+        'total_inr_high': hw['monthly_inr'] + round(kwh_mo * el['tariff_inr_per_kwh_high']),
+        'honesty': (
+            'These are DECLARED inputs, not measurements. No exporter on this node '
+            'reports wattage, and node-exporter is currently down. The wattage figure '
+            'is an assumption; the tariff is a placeholder. Treat this column as an '
+            'estimate with a stated method, not as a meter reading.'
+        ),
+    }
+    nexus['total_usd_low'] = round(nexus['total_inr_low'] / fx, 2)
+    nexus['total_usd_high'] = round(nexus['total_inr_high'] / fx, 2)
+
+    # ---- H8: availability ------------------------------------------------
+    try:
+        avail = _boot_history()
+        avail['ok'] = True
+    except Exception as e:
+        avail = {'ok': False, 'error': str(e)}
+    avail['statement'] = ("AWS's price includes an SLA. NEXUS's price does not — "
+                          "this runs on a single laptop with no redundancy.")
+
+    # ---- PARTIAL: what exists but must not drive cost --------------------
+    try:
+        req_series = _prom('traefik_service_requests_total')
+        req_now = len(req_series)
+    except Exception:
+        req_now = None
+    partial = {
+        'request_counts': {
+            'status': 'PARTIAL — NOT used as a cost driver',
+            'series_present_now': req_now,
+            'why': (
+                'Peak observed is 10 requests per tenant per WEEK, and those are '
+                'probe traffic from platform testing, not users. Traefik does not '
+                'create the counter until a service receives its first request, so '
+                'every reboot destroys the series rather than resetting it to zero — '
+                'and this node reboots roughly daily. Retention is 1 week, so no '
+                'monthly aggregate is even possible.'
+            ),
+        },
+        'egress_bytes': {'status': 'PARTIAL — NOT used as a cost driver', 'why': EGRESS_NOTE},
+        'host_utilisation': {
+            'status': 'BLOCKED',
+            'why': 'node-exporter scrape target is DOWN (context deadline exceeded '
+                   'against 192.168.31.100:9100). No host CPU/memory/power series are '
+                   'currently being recorded.',
+        },
+    }
+
+    return Response({
+        'ok': True,
+        'generated_at': datetime.datetime.now().isoformat(timespec='seconds'),
+        'region': {
+            'primary': prices['snapshot']['primary_region'],
+            'label': prices['snapshot']['primary_region_label'],
+            'rationale': prices['snapshot']['primary_region_rationale'],
+            'footnote_us_east_1': prices['ec2_ondemand_linux_usd_hr']['_region_comparison_note'],
+        },
+        'hours_per_month': H,
+        'hours_note': prices['snapshot']['hours_per_month_note'],
+        'fx': prices['snapshot']['fx'],
+        'price_snapshot': {
+            'fetched_at': prices['snapshot']['fetched_at'],
+            'sources': prices['sources'],
+        },
+        'tenant_filter': {
+            'counted': REAL_TENANTS,
+            'excluded': EXCLUDED_TENANTS,
+            'why': 'Explicit allowlist, not a tenant- prefix match. coldtest and '
+                   'restoretest were torn down but their Prometheus series outlive '
+                   'the namespaces; a prefix match would inflate every aggregate.',
+        },
+        'live': {
+            'tenants': tenants,
+            'totals': {
+                'measured_cpu_cores': round(meas_cpu_cores, 6),
+                'measured_cpu_millicores': round(meas_cpu_cores * 1000, 3),
+                'measured_mem_mib': round(meas_mem_mib, 1),
+                'declared_cpu_millicores': round(decl_cpu_m),
+                'declared_mem_mib': round(decl_mem_mib),
+                'tenant_count': n,
+            },
+            'over_reservation': over,
+            'ceiling': ceiling,
+        },
+        'models': models,
+        'headline': headline,
+        'shared_lines': {
+            'rds_usd_mo': round(rds_mo, 2),
+            'rds_detail': 'db.t4g.micro Single-AZ $%.3f/hr × %d h + 20 GiB gp3 × $%.3f/GB-mo'
+                          % (rds['db.t4g.micro']['single_az'], H,
+                             rds['storage_gp3_usd_gb_month']['single_az']),
+            'rds_note': rds['az_note'],
+            'alb_usd_mo': round(alb_mo, 2),
+            'alb_detail': '$%.4f/ALB-hr × %d h; LCU ≈ $0 at measured traffic' % (
+                alb['per_alb_hour'], H),
+            'alb_note': alb['lcu_note'],
+            'eks_usd_mo': round(eks_mo, 2),                              # H9
+            'eks_detail': '$%.2f/cluster-hr × %d h' % (
+                eks['control_plane_cluster_hour'], H),
+            'eks_note': eks['line_item_note'],
+            'egress_note': EGRESS_NOTE,
+        },
+        'free_tier': prices['free_tier'],                                # H4
+        'nexus_cost': nexus,                                             # H5
+        'availability': avail,                                           # H8
+        'partial': partial,
+    })

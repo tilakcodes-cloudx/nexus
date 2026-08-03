@@ -13,6 +13,7 @@ const ADMIN_LINKS = [
   { n: '04', label: 'Containers', href: '/containers' },
   { n: '05', label: 'Security', href: '/security' },
   { n: '06', label: 'Nodes', href: '/nodes' },
+  { n: '07', label: 'Cost', href: '/cost' },
 ];
 
 // Tenant-user links — only their own world.
@@ -52,7 +53,7 @@ export default function Nav({ active }) {
         ))}
         {isSuper && (
           <Link href="/orca" className={active === 'Orca' ? 'on' : ''}>
-            <b>07</b>Orca
+            <b>08</b>Orca
           </Link>
         )}
       </div>

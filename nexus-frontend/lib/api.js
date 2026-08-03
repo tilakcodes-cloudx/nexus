@@ -153,6 +153,16 @@ export async function nodesList() {
   } catch (e) { return { ok: false, error: String(e), data: null }; }
 }
 
+// AWS cost comparison. The endpoint returns ok:false with a real error when
+// Prometheus or kubectl is unreachable — surface it, never render zeros.
+export async function costReport() {
+  try {
+    const r = await authedFetch(`${API_BASE}/api/infra/cost`, { cache: 'no-store' });
+    if (!r.ok) throw new Error('status ' + r.status);
+    return { ok: true, data: await r.json() };
+  } catch (e) { return { ok: false, error: String(e), data: null }; }
+}
+
 export async function cordonNode(node, action) {
   try {
     const r = await authedFetch(`${API_BASE}/api/infra/cordon`, {
