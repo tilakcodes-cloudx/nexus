@@ -2,13 +2,19 @@
 
 ## STOPPED HERE (2026-08-03)
 **Phases 1 and 6 are CLOSED.** Phase 6 is done in both halves:
-- **Isolation:** all EIGHT tenants (ssmrv, demo2, tilak, chaitanya, umbrella, testing, jb,
-  rahul) carry a NetworkPolicy AND a ResourceQuota, all codified in Terraform, all
-  probe-verified on both sides — reachable through Traefik (200) and denied cross-tenant.
-  `terraform plan` is clean; state matches the cluster. Details: "Isolation phase" below.
-  Note this is 8/8 only because `rahul` was caught and isolated by hand after the fact;
-  the provisioning path still emits un-isolated tenants (Known issues), so this number is
-  correct as of 2026-08-02 and NOT self-maintaining.
+- **Isolation:** all EIGHT tenants (ssmrv, demo2, tilak, chaitanya, testing, jb, rahul,
+  helpinghearts) carry a NetworkPolicy AND a ResourceQuota, all probe-verified on both
+  sides — reachable through Traefik (200) and denied cross-tenant. Details: "Isolation
+  phase" below.
+  **This IS now self-maintaining, as of 2026-08-03 (commit 1cd1070).** The Django
+  provisioning path emits both controls itself, so a tenant created through the UI arrives
+  isolated instead of waiting for a human to edit terraform.tfvars. `helpinghearts` is the
+  live proof — it came up with both controls and was denied cross-tenant on a settled-pod
+  probe. The old warning that "this number is correct as of 2026-08-02 and NOT
+  self-maintaining" no longer applies to CREATION.
+  **It does still apply to DELETION.** `umbrella` was deleted through the UI on 2026-08-03
+  and left two phantom resources in Terraform state — the delete flow knows nothing about
+  Terraform. See "Live tenants" below.
 - **CI security gates:** proven with a real red→green cycle, not asserted. Run 4 (main,
   clean) 30 passed / 0 failed → **success**. Run 5 (PR #1, privileged container) 27 passed
   / 3 failed → **failure** at Security Scan, with Plan and Apply skipped. Validate passed
@@ -182,7 +188,8 @@ prose somewhere. The ones with teeth:
   at 11.4x. Quoting the CPU figure alone implies headroom memory will not support.
 - **H3** — at HPA max the 8 tenants declare 4.0 cores against a 4.0-core node = **100%**.
   The projection panel REFUSES to project NEXUS past 8 tenants rather than quoting a number
-  this hardware cannot deliver.
+  this hardware cannot deliver. Still exactly 8 tenants and still exactly 100% as of
+  2026-08-03 — see the historical note on the momentary 9-tenant window under Known issues.
 - **H4** — both free-tier cases side by side: legacy 12-month (accounts before 2025-07-15)
   and credit-based $100+$100 over 6 months (accounts after). Silently picking the flattering
   one is exactly the failure this file exists to prevent.
@@ -273,7 +280,22 @@ If something is synthetic, it is labelled as such in the UI.**
         | grep -o 'podMonitor/monitoring/traefik[^}]*health":"[a-z]*'   # want health up
 
 ## Live tenants (DO NOT TOUCH without explicit confirmation)
-tilak, chaitanya, umbrella, ssmrv, demo2, testing, jb, **rahul** — EIGHT live namespaces.
+tilak, chaitanya, ssmrv, demo2, testing, jb, rahul, **helpinghearts** — EIGHT live
+namespaces (2026-08-03).
+`helpinghearts` was created through the platform UI on 2026-08-03 and is live and serving
+(svc 10.43.205.48, HPA 2/10, ingress helpinghearts.nexus.local +
+helpinghearts.orcanexus.online, HTTP 200 through Traefik). **It is the first tenant to
+arrive ALREADY ISOLATED** — the Django provisioner now creates both controls itself
+(commit 1cd1070), which is what closed the structural gap below.
+**`umbrella` was DELETED 2026-08-03** through the platform UI's type-to-confirm delete
+flow. The teardown was clean on the Django side — namespace gone, tenant row gone, and the
+Postgres schema actually dropped, unlike the older demo tenants that left the five orphan
+schemas. It was NOT clean on the Terraform side: umbrella was one of the
+`isolation_only_tenants`, so its two resources became phantoms in state and
+`terraform plan` went to `2 to add` against a namespace that no longer existed. Reconciled
+the same day (block removed from terraform.tfvars, both resources `terraform state rm`'d,
+plan back to "No changes"). **Any UI delete of a Terraform-codified tenant will do this
+again** — the delete flow knows nothing about Terraform. Check `terraform plan` after one.
 `rahul` was created manually through the Django/platform path on 2026-08-02 and is live and
 serving (svc 10.43.234.6, HPA 2/10, ingress rahul.nexus.local + rahul.orcanexus.online,
 HTTP 200 through Traefik).
@@ -423,6 +445,19 @@ For now: keep both, patch to parity when needed. Any manual kubectl delete can r
 Terraform state — reconcile when it happens.
 
 ## Known issues — scheduled work (do NOT fix mid-sprint; slotted into phases)
+- **HISTORICAL, NOT A CURRENT CONDITION — the node briefly ran 9 tenants on 2026-08-03.**
+  Recording this only so a future reader does not misread it as an open capacity breach.
+  For roughly one day the platform carried nine tenants (the eight of 2026-08-02 plus
+  `helpinghearts`), which at HPA max declares **4.5 vCPU against a 4.0-vCPU node — 112%,
+  i.e. oversubscribed**. `umbrella` was then deleted, putting the count back to eight and
+  the declared ceiling back to **4.0 vCPU = exactly 100%**, which is H3's original finding
+  unchanged. **Nothing is over the ceiling today and nothing needs fixing.**
+  What IS worth carrying forward: the ninth tenant was provisioned through the UI without
+  anything checking the ceiling first. The 100% figure means **the platform is full at 8
+  tenants** — the next UI-created tenant oversubscribes the node again, silently, and the
+  UI will report success. Nothing in the provisioning path consults H3. That is a real gap
+  for Phase 7 or whenever self-service onboarding is taken seriously, and it is a
+  capacity-admission problem, not a bug in anything that exists today.
 - **node-exporter is DOWN and has been for a while — NOT diagnosed (found 2026-08-03).**
   The scrape target `serviceMonitor/monitoring/kube-prometheus-stack-prometheus-node-exporter/0`
   reports `health: down`, `lastError: Get "http://192.168.31.100:9100/metrics": context
@@ -445,19 +480,20 @@ Terraform state — reconcile when it happens.
   Needs its own investigation. Low priority only because nothing tenant-facing depends on
   it — but it is the reason the cost dashboard cannot show host utilisation or a measured
   wattage, and the 25 W figure there is an assumption purely because of this.
-- **Uncommitted work predating 2026-08-03 — needs a DECISION, not a commit.** Two things
-  sit dirty in the working tree and were deliberately left out of commit 84eb3e5 because
-  they are not that change's business:
-    - `backend/tenants/k8s_provisioner.py` — **171 insertions, 5 deletions.** Believed to be
-      the isolation-gap fix (making the Django provisioning path emit NetworkPolicy +
-      ResourceQuota so new tenants stop arriving un-isolated — see the structural gap below).
-      **It has NOT been reviewed, tested or verified in any session recorded here.** Do not
-      commit it on the assumption that it works. Either review + prove it against a
-      throwaway tenant (create one, check `kubectl get netpol,resourcequota -n tenant-<t>`,
-      tear it down), or `git checkout` it and redo the fix deliberately in the dual-path
-      convergence phase. **Leaving it dirty indefinitely is the worst option** — it will
-      eventually get swept into an unrelated commit.
-    - `package-lock.json` — untracked at repo root. Decide whether the frontend's lockfile
+- **Uncommitted work predating 2026-08-03 — one RESOLVED, one still open.**
+    - `backend/tenants/k8s_provisioner.py` — **RESOLVED 2026-08-03, committed as 1cd1070.**
+      It was indeed the isolation-gap fix. It was reviewed and, better, it had already been
+      proven in production without anyone realising: `helpinghearts` was created through
+      the UI while this file was dirty, so the running backend used it, and that tenant came
+      up with both controls. Diffing its NetworkPolicy against Terraform's `rahul` policy
+      showed them byte-identical apart from name, namespace selector and provenance labels;
+      a settled-pod probe confirmed cross-tenant denial with a passing control call. The
+      commit also extracts the tenant sizing constants — values unchanged, so it is a
+      refactor for the existing tenants, not a resize. Note the 409 handling is deliberately
+      a NO-OP (no patch, no replace) so it can never fight Terraform's copies of the same
+      object names.
+    - `package-lock.json` — untracked at repo root. **Still undecided as of 2026-08-03 and
+      deliberately left alone.** Decide whether the frontend's lockfile
       belongs in git (it normally does) or whether this one is an artefact of a stray npm
       run in the wrong directory. Check it is the file you think it is before adding.
 - **Off-box backup target is GOOGLE DRIVE, not R2 (changed 2026-08-02).** R2 was
@@ -540,22 +576,30 @@ Terraform state — reconcile when it happens.
   with that Host passes host validation and then 404s at tenant resolution. Pre-existing
   and harmless today (the frontend targets https://api.orcanexus.online); fix-ip.sh
   section 5 registers the detected IP as a public-schema Domain if it ever runs.
-- **NEW TENANTS ARRIVE UN-ISOLATED — structural gap, bit us with `rahul` 2026-08-02.**
-  The Django provisioning path (`k8s_provisioner.py`) creates namespace + Deployment +
-  Service + HPA + Ingress, but NetworkPolicy and ResourceQuota are Terraform-owned via
-  `var.isolation_only_tenants`. So any tenant created through the platform UI — the
-  headline "instant deploy" feature — is reachable cross-tenant and unbounded on
-  cpu/memory until a human edits terraform.tfvars and applies. Nothing warns about this;
-  the UI reports success. Proven live: a probe from tenant-tilak reached the freshly
-  created tenant-rahul on HTTP 200.
-  Fix properly in the dual-path convergence phase (make one provisioning path own all
-  five objects). Until then, every manually created tenant MUST be added to
-  terraform.tfvars by hand, and that step is easy to forget — check
-  `kubectl get netpol,resourcequota -A` when a new tenant appears.
-  `rahul` was remediated 2026-08-02 (see Isolation phase), so the count is 8/8 today. The
-  GAP ITSELF IS STILL OPEN: the next tenant onboarded through the UI arrives un-isolated
-  exactly the same way. This was reconfirmed the same day with the throwaway `hosttest`
-  tenant, which also came up with neither control.
+- **NEW TENANTS ARRIVE UN-ISOLATED — CLOSED 2026-08-03 (commit 1cd1070).** Kept here
+  because the history explains why the fix is shaped the way it is.
+  The gap: the Django path created namespace + Deployment + Service + HPA + Ingress, but
+  NetworkPolicy and ResourceQuota were Terraform-owned via `var.isolation_only_tenants`, so
+  any tenant created through the platform UI — the headline "instant deploy" feature — was
+  reachable cross-tenant and unbounded on cpu/memory until a human edited terraform.tfvars
+  and applied. Nothing warned; the UI reported success. Proven live twice: a probe from
+  tenant-tilak reached the freshly created tenant-rahul on HTTP 200 (2026-08-02), and the
+  throwaway `hosttest` tenant came up with neither control the same day.
+  The fix: `ensure_tenant_isolation()` in k8s_provisioner.py now creates both objects
+  BEFORE the workload, so a tenant is never briefly reachable during provisioning.
+  Proven by `helpinghearts` — see "Isolation phase".
+  **What is NOT closed:** this fixed CREATION only. **Deletion still drifts** — removing a
+  Terraform-codified tenant through the UI leaves phantom resources in Terraform state, as
+  `umbrella` did on 2026-08-03. And the dual-path problem is untouched: Django still owns
+  namespace/Deployment/Service/HPA/Ingress/cert for 7 of 8 tenants, so `terraform plan`
+  reporting clean still does NOT mean Terraform could rebuild the platform.
+  Also still true, and the reason a UI-created tenant is not fully "known" until someone
+  acts: it lands in neither Terraform map, and **`terraform plan` says "No changes" over a
+  completely untracked tenant** — it only compares CONFIGURED resources to reality, so an
+  unconfigured tenant is not a discrepancy, it is invisible. That is exactly what happened
+  with helpinghearts. Adding a new tenant is still a manual edit in two places:
+  `isolation_only_tenants` in terraform.tfvars (plus a `terraform import`) and
+  `REAL_TENANTS` in backend/infra/views.py.
 - **backend/verify_secretkey.sh proves CONTINUITY, not ROTATION — do not trust it for a
   rotation.** Its section 3 mints a token with the CURRENTLY-loaded key and presents it to
   a server running that same key, so after a rotation it mints with the NEW key, gets a
@@ -647,19 +691,40 @@ A capability counts only if it can be proven from a terminal. After each change,
 exact command that confirms it works (kubectl get, curl, psql \dn, etc.). A phase is done when
 verified, not when it looks done.
 
-## Isolation phase — ROLLOUT COMPLETE (2026-08-02)
-NetworkPolicy + ResourceQuota are live on every tenant. Exact state as of 2026-08-02:
+## Isolation phase — ROLLOUT COMPLETE (2026-08-02, roster updated 2026-08-03)
+NetworkPolicy + ResourceQuota are live on every tenant. Exact state as of 2026-08-03:
 
-| tenant     | NetworkPolicy | ResourceQuota | codified in Terraform |
-|------------|---------------|---------------|-----------------------|
-| ssmrv      | yes, proven   | yes, proven   | yes                   |
-| demo2      | yes, proven   | yes, proven   | yes                   |
-| tilak      | yes, proven   | yes, proven   | yes                   |
-| chaitanya  | yes, proven   | yes, proven   | yes                   |
-| umbrella   | yes, proven   | yes, proven   | yes                   |
-| testing    | yes, proven   | yes, proven   | yes                   |
-| jb         | yes, proven   | yes, proven   | yes                   |
-| rahul      | yes, proven   | yes, proven   | yes                   |
+| tenant        | NetworkPolicy | ResourceQuota | codified in Terraform |
+|---------------|---------------|---------------|-----------------------|
+| ssmrv         | yes, proven   | yes, proven   | yes                   |
+| demo2         | yes, proven   | yes, proven   | yes                   |
+| tilak         | yes, proven   | yes, proven   | yes                   |
+| chaitanya     | yes, proven   | yes, proven   | yes                   |
+| helpinghearts | yes, proven   | yes, proven   | imported 2026-08-03   |
+| testing       | yes, proven   | yes, proven   | yes                   |
+| jb            | yes, proven   | yes, proven   | yes                   |
+| rahul         | yes, proven   | yes, proven   | yes                   |
+
+(`umbrella` was in this table and was DELETED 2026-08-03 via the UI. Its row is gone and
+its two phantom Terraform resources were `state rm`'d — see "Live tenants" above.)
+
+**helpinghearts — the first tenant that did NOT need this rollout (2026-08-03).** Created
+through the platform UI, it arrived with both controls already in place because the Django
+provisioner now emits them (commit 1cd1070). Its NetworkPolicy spec is byte-identical to
+Terraform's, apart from provenance labels — verified by diffing the live object against
+`rahul-deny-cross-tenant`: only the name, the namespace selector, and the
+`managed-by`/`provisioned-by` labels differ, both ingress rules match exactly.
+  Verified by (settled-pod method):
+    curl -H "Host: helpinghearts.orcanexus.online" http://10.43.240.242/  -> HTTP 200
+    settled pod in tenant-tilak -> http://10.43.205.48/   -> blocked, curl exit 7
+    same pod -> its own svc 10.43.254.95                  -> HTTP 200 (control)
+  Imported into `isolation_only_tenants` on 2026-08-03. The import planned at **0 to add**
+  — nothing to create, which is the point — with a metadata-only relabel outstanding
+  (`managed-by: nexus-provisioner -> terraform`, `provisioned-by: django -> gitops`,
+  `nexus.io/tenant` dropped, plus an empty-`pod_selector` normalisation). **The quota spec
+  and BOTH netpol ingress rules planned as unchanged**, which is the real proof that the
+  Django path reproduces main.tf section 9's arithmetic exactly. Same shape as the demo2
+  import below.
 
 **demo2 (canary) — DONE 2026-08-02.** Both controls are live, codified and proven.
 `demo2-quota` was created by Terraform; `demo2-deny-cross-tenant` was imported so state
@@ -753,9 +818,9 @@ The original seven tenants were rolled using the racy form. Their denials were r
 while tilak -> its own svc returned 200 from the same pod), so the results stand — but the
 recipe that produced them did not constitute proof.
 
-Service IPs: tilak 10.43.254.95, chaitanya 10.43.87.16, umbrella 10.43.171.206,
+Service IPs: tilak 10.43.254.95, chaitanya 10.43.87.16, helpinghearts 10.43.205.48,
 testing 10.43.209.107, jb 10.43.83.75, ssmrv 10.43.8.103, demo2 10.43.65.54,
-rahul 10.43.234.6.
+rahul 10.43.234.6. (umbrella was 10.43.171.206 — deleted 2026-08-03.)
 
 ## CI security gates — PROVEN 2026-08-02
 The gates block a bad change. Demonstrated as a controlled experiment, not an assertion:
@@ -826,12 +891,21 @@ Until then, every apply is run by a human from the node. That is the honest deli
     4 infra endpoints                 -> 200 (metrics, tenants, nodes, cost)
     8/8 tenant sites via Traefik      -> 200
   **Honest notes on how it went, worth keeping:**
-    - **The backend did NOT need a restart** — uvicorn is running with reload and picked
-      the new view up on its own (live 200 on /api/infra/cost before any restart). Only
-      the frontend needed `sudo systemctl restart nexus-frontend`, run by a human because
-      sudo still cannot authenticate non-interactively from the agent shell. Worth
-      remembering against the Phase 2 step 3 outage: that one hurt precisely because the
-      restart was assumed to be automatic and was not.
+    - **The backend did NOT need a restart** — live 200 on /api/infra/cost before any
+      restart. Only the frontend needed `sudo systemctl restart nexus-frontend`, run by a
+      human because sudo still cannot authenticate non-interactively from the agent shell.
+      **CORRECTION (2026-08-03): the reason given here was WRONG, and it is the dangerous
+      kind of wrong.** This entry said "uvicorn is running with reload". It is not — the
+      unit's ExecStart is
+      `venv/bin/uvicorn nexus_core.asgi:application --host 0.0.0.0 --port 8000`
+      with **no `--reload` flag** (`systemctl cat nexus-backend` to confirm). A NEW url
+      route can appear to work without a restart for other reasons, but an edit to an
+      already-imported module does NOT take effect. Caught red-handed the same day: editing
+      `REAL_TENANTS` in infra/views.py changed nothing on the live endpoint across three
+      consecutive curls, because the old module was still in memory.
+      **Assume every backend Python edit needs `sudo systemctl restart nexus-backend`, run
+      by a human.** This is the Phase 2 step 3 lesson exactly — that outage happened because
+      an automatic restart was assumed and was not.
     - **No screenshot was produced and none is possible today.** There is no browser on
       this node and no browser tooling in the agent session. The page was verified by
       rendering the live `/api/infra/cost` response and by route/status checks, NOT by

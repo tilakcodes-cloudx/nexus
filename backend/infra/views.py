@@ -372,8 +372,12 @@ PROM_URL = os.environ.get('NEXUS_PROM_URL', 'http://10.43.187.234:9090')
 # bill by 25%. Matching by name means a deleted tenant drops out and a NEW
 # tenant is a visible one-line edit here rather than an invisible drift.
 # ---------------------------------------------------------------------------
-REAL_TENANTS = ['chaitanya', 'demo2', 'jb', 'rahul', 'ssmrv', 'testing', 'tilak', 'umbrella']
-EXCLUDED_TENANTS = ['coldtest', 'restoretest']  # torn down; metrics outlive the namespace
+REAL_TENANTS = ['chaitanya', 'demo2', 'helpinghearts', 'jb', 'rahul', 'ssmrv', 'testing', 'tilak']
+# torn down; metrics outlive the namespace. umbrella was deleted 2026-08-03
+# through the UI's type-to-confirm delete flow — a clean teardown (namespace,
+# Django row and Postgres schema all gone), unlike the older demo tenants that
+# left orphan schemas behind.
+EXCLUDED_TENANTS = ['coldtest', 'restoretest', 'umbrella']
 
 EGRESS_NOTE = (
     'Egress is NOT in any total. Per-tenant byte counts exist '

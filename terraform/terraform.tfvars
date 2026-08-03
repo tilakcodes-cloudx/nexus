@@ -97,12 +97,6 @@ isolation_only_tenants = {
     max_replicas = 10
   }
 
-  # Isolated 2026-08-02. max_replicas mirrors the live umbrella-hpa ceiling.
-  umbrella = {
-    display_name = "Umbrella Corp"
-    max_replicas = 10
-  }
-
   # Isolated 2026-08-02. max_replicas mirrors the live testing-hpa ceiling.
   testing = {
     display_name = "Testing"
@@ -131,6 +125,21 @@ isolation_only_tenants = {
   # added to this map. max_replicas mirrors the live rahul-hpa ceiling of 10.
   rahul = {
     display_name = "Rahul"
+    max_replicas = 10
+  }
+
+  # Created through the platform UI 2026-08-03 and, unlike rahul above, it
+  # arrived ALREADY ISOLATED — the Django provisioner now emits both controls
+  # itself (commit 1cd1070). So this block does NOT create anything: the two
+  # objects were imported into state on 2026-08-03 and planned at 0 changes,
+  # which is what proves the provisioner reproduces section 9 exactly.
+  #
+  # The reason to codify it anyway is that Terraform is the accurate record of
+  # infrastructure state. Without this block the tenant is invisible here, and
+  # `terraform plan` reports "No changes" over a completely untracked tenant —
+  # which is exactly what it did before this entry existed.
+  helpinghearts = {
+    display_name = "Helping Hearts"
     max_replicas = 10
   }
 }
