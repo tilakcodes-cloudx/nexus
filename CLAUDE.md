@@ -521,30 +521,36 @@ For now: keep both, patch to parity when needed. Any manual kubectl delete can r
 Terraform state — reconcile when it happens.
 
 ## Known issues — scheduled work (do NOT fix mid-sprint; slotted into phases)
-- **`terraform plan` is NOT clean — 2 pending label changes on helpinghearts, DECISION
-  OPEN (2026-08-03).** This is the one thing standing between the drift detector and a
-  CLEAN verdict, and it is deliberately unresolved rather than forgotten.
-  State: `Plan: 0 to add, 2 to change, 0 to destroy`, `-detailed-exitcode` returns **2**.
-  Both are metadata-only on the imported helpinghearts objects:
-      app.kubernetes.io/managed-by = "nexus-provisioner" -> "terraform"
-      nexus.io/provisioned-by      = "django"            -> "gitops"
-      nexus.io/tenant              = "helpinghearts"     -> null
-      pod_selector { + match_labels = {} }    # empty stays empty, a no-op normalisation
-  **The substantive parts planned UNCHANGED** — quota spec identical, BOTH netpol ingress
-  rules identical. That is the real result and it is worth keeping: it proves the Django
-  provisioner reproduces main.tf section 9's arithmetic and policy exactly. Same shape as
-  the demo2 import, which also only relabelled.
-  **Do not read "0 to add" as "0 changes"** — that misreading is what left this open.
-  Three ways to close it, none taken yet:
-    1. **Apply the relabel** (matches the demo2 precedent, plan goes clean). Cost: erases
-       the `provisioned-by: django` provenance that tells you which path built an object.
-       Recommended. Use saved-plan form per hard rule #3.
-    2. **`lifecycle { ignore_changes = [metadata[0].labels] }`** on the two
-       `tenant_isolation_only` resources — plan goes clean, nothing mutated, provenance
-       kept. Cost: applies to all 8 tenants and masks genuine label drift, which matters
-       because the Traefik selector risk is a label problem.
-    3. **Leave it** — but then plan is never clean, the detector reports DRIFT forever,
-       and hourly alerting trains everyone to ignore it. This is the worst option.
+- **`terraform plan` clean — helpinghearts relabel APPLIED and CLOSED 2026-08-03.** Kept
+  because the review method is the reusable part, not the outcome.
+  It was open for a few hours at `Plan: 0 to add, 2 to change, 0 to destroy`
+  (`-detailed-exitcode` = **2**). Option 1 of three was taken: apply the relabel, matching
+  the demo2 import precedent. Applied from a SAVED PLAN (`plan -out=relabel.tfplan` then
+  `apply relabel.tfplan`) per hard rule #3; state backed up to
+  `nexus.tfstate.bak-20260803-*-prerelabel` first; plan file deleted after.
+  Result: labels are now `managed-by=terraform`, `provisioned-by=gitops`, `part-of=nexus`,
+  and `nexus.io/tenant` is gone. **The `provisioned-by: django` provenance is deliberately
+  sacrificed** — you can no longer tell from an object's labels which path created it, so
+  use git and this file for that.
+  **The review method worth reusing.** `terraform plan`'s human-readable output HID four
+  blocks behind `# (N unchanged ... hidden)`, which is not evidence. `terraform show -json
+  <planfile>` piped through a leaf-by-leaf before/after walk is, and it found **7 changed
+  leaves total, actions `['update']`, `replace_paths` empty, no destroy anywhere.**
+  **It also found that "metadata-only" was NOT strictly true.** Six of the seven were
+  labels; the seventh was `spec[0].pod_selector[0].match_labels: null -> {}` — inside
+  `spec`, not `metadata`. Semantically inert (both forms are the empty selector, meaning
+  every pod in the namespace) but a real write to the object, and it would have been waved
+  through by reading the prose summary. Same normalisation the demo2 import produced.
+  Proven unchanged rather than assumed: quota `spec` byte-identical, and BOTH netpol
+  ingress rules byte-identical including the Traefik exception's single `from{}` block.
+  **Do not read "0 to add" as "0 changes"** — that misreading is what left this open for
+  a session, and it is the reason the detector's Signal 2 keys on `-detailed-exitcode`
+  rather than on parsing the `Plan:` line.
+  The two rejected options, for the record: `lifecycle { ignore_changes =
+  [metadata[0].labels] }` (would not have suppressed the `spec` change anyway, and masks
+  genuine label drift — which matters because the Traefik selector risk IS a label
+  problem), and leaving it (plan never clean, detector alerts hourly, everyone learns to
+  ignore it).
 - **HISTORICAL, NOT A CURRENT CONDITION — the node briefly ran 9 tenants on 2026-08-03.**
   Recording this only so a future reader does not misread it as an open capacity breach.
   For roughly one day the platform carried nine tenants (the eight of 2026-08-02 plus
@@ -822,7 +828,7 @@ NetworkPolicy + ResourceQuota are live on every tenant. Exact state as of 2026-0
 | demo2         | yes, proven   | yes, proven   | yes                   |
 | tilak         | yes, proven   | yes, proven   | yes                   |
 | chaitanya     | yes, proven   | yes, proven   | yes                   |
-| helpinghearts | yes, proven   | yes, proven   | imported 2026-08-03   |
+| helpinghearts | yes, proven   | yes, proven   | yes (imported 08-03)  |
 | testing       | yes, proven   | yes, proven   | yes                   |
 | jb            | yes, proven   | yes, proven   | yes                   |
 | rahul         | yes, proven   | yes, proven   | yes                   |
@@ -841,12 +847,23 @@ Terraform's, apart from provenance labels — verified by diffing the live objec
     settled pod in tenant-tilak -> http://10.43.205.48/   -> blocked, curl exit 7
     same pod -> its own svc 10.43.254.95                  -> HTTP 200 (control)
   Imported into `isolation_only_tenants` on 2026-08-03. The import planned at **0 to add**
-  — nothing to create, which is the point — with a metadata-only relabel outstanding
-  (`managed-by: nexus-provisioner -> terraform`, `provisioned-by: django -> gitops`,
-  `nexus.io/tenant` dropped, plus an empty-`pod_selector` normalisation). **The quota spec
-  and BOTH netpol ingress rules planned as unchanged**, which is the real proof that the
-  Django path reproduces main.tf section 9's arithmetic exactly. Same shape as the demo2
-  import below.
+  — nothing to create, which is the point — then a relabel was applied from a saved plan
+  the same day, so this is now FULLY CODIFIED and `terraform plan` is clean. **The quota
+  spec and BOTH netpol ingress rules were unchanged by that apply**, which is the real
+  proof that the Django path reproduces main.tf section 9's arithmetic exactly. Same
+  shape as the demo2 import below. Details and the review method under Known issues.
+  **Isolation re-proven AFTER the apply, not assumed** — the whole point of touching a
+  live tenant's policy is that Terraform's state agreeing with itself proves nothing about
+  behaviour:
+    curl -H "Host: helpinghearts.orcanexus.online" ... x3      -> 200 200 200
+    settled pod in tenant-tilak -> http://10.43.205.48/        -> blocked, curl exit 7
+    same pod -> its own svc 10.43.254.95                       -> HTTP 200 (control)
+    same pod -> ssmrv 10.43.8.103                              -> blocked (control 2)
+    settled pod INSIDE tenant-helpinghearts -> own svc x4      -> 200 200 200 200
+  That last one is the one that matters: the applied change wrote to `spec`
+  (`pod_selector.match_labels: null -> {}`), and a bad podSelector would strangle the
+  tenant's own pod-to-pod traffic while the site still served 200 through Traefik — a
+  failure that looks perfectly healthy from outside. It does not.
 
 **demo2 (canary) — DONE 2026-08-02.** Both controls are live, codified and proven.
 `demo2-quota` was created by Terraform; `demo2-deny-cross-tenant` was imported so state
@@ -993,6 +1010,20 @@ before enabling, or `-auto-approve` runs unattended against live tenants.
 Until then, every apply is run by a human from the node. That is the honest delivery model.
 
 ## Recently completed
+- **helpinghearts relabel APPLIED (2026-08-03) — the last thing between the drift detector
+  and a CLEAN verdict.** A real `terraform apply` against a LIVE tenant's NetworkPolicy and
+  ResourceQuota, from a saved plan, with the plan reviewed leaf-by-leaf from
+  `terraform show -json` first. `Apply complete` on the first run; a second invocation
+  correctly refused with `Error: Saved plan is stale` rather than double-applying.
+  Full rationale, the 7 changed leaves, and the "metadata-only was not strictly true"
+  finding are under Known issues. Post-apply behaviour proof is under "Isolation phase".
+  Verified after (all five): drift detector CLEAN/exit 0; tilak -> helpinghearts blocked
+  (exit 7) with its own-svc control at 200 and ssmrv blocked as a second control;
+  helpinghearts' OWN pod -> own svc 200 x4; helpinghearts through Traefik 200 x3;
+  8/8 tenants 200 and 8/8 carrying both isolation objects.
+  **Worth carrying forward: `terraform plan`'s human-readable output is NOT evidence.**
+  It hid four blocks behind `# (N unchanged ... hidden)`. Reviewing the saved plan as JSON
+  is what surfaced the one change that was inside `spec` rather than `metadata`.
 - **Drift detector BUILT (2026-08-03), commit 3fcdab0.** Live at `/drift` (nav `08 Drift`,
   super-admin only), endpoint `/api/infra/drift`. Full design, both signals, the no-apply
   guarantee and the two outstanding sudo steps are under STOPPED HERE — do not re-derive.
@@ -1003,14 +1034,24 @@ Until then, every apply is run by a human from the node. That is the honest deli
   `nexus-ops/nexus-drift.{service,timer}`, `nexus-ops/nexus-drift-failure.service`,
   `nexus-ops/test-drift-failmodes.py`. Modified: infra/views.py (+82), infra/urls.py,
   lib/api.js, Nav.jsx, backup-nexus.sh, .gitignore.
-  **What it reported on the day it was built — DRIFT, not clean, and that is the point:**
+  **CURRENT VERDICT: CLEAN (2026-08-03, after the helpinghearts relabel was applied).**
+      signal1 (three-way diff): CLEAN
+      signal2 (terraform plan): CLEAN (exit=0) No changes. Your infrastructure matches
+                                the configuration.
+      VERDICT: CLEAN     command exit code 0
+  Exit 0 means the timer will now run WITHOUT tripping `OnFailure`, so the next non-zero
+  run is a real signal rather than the standing state. This is the first time both signals
+  have agreed.
+  **What it reported when first built — DRIFT, not clean, and that is the point:**
     signal1 (three-way diff): CLEAN     — live 8, django 8, tfstate 8, allowlist 8
     signal2 (terraform plan): DRIFT (exit=2) Plan: 0 to add, 2 to change, 0 to destroy
       kubernetes_network_policy.tenant_isolation_only["helpinghearts"] updated in-place
       kubernetes_resource_quota.tenant_isolation_only["helpinghearts"] updated in-place
     VERDICT: DRIFT     command exit code 2
-  It was validated against a real, known, benign drift rather than a green baseline. See
-  the open decision under Known issues.
+  **It was validated against a real, known, benign drift rather than a green baseline** —
+  it was built while drift existed, reported it, and went CLEAN only once that drift was
+  actually reconciled. A detector that has only ever been seen agreeing with a clean world
+  has not been tested. That drift is now closed — see Known issues.
   Verified by (all six):
     venv/bin/python infra/drift.py    -> 6 mutating subcommands refused, `plan` allowed
     manage.py check_drift             -> verdict DRIFT, exit 2 (0=clean 1=unknown 2=drift)
