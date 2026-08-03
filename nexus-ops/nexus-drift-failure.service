@@ -24,5 +24,5 @@ echo "  Both are real. UNKNOWN is NOT clean."; \
 echo "investigate:"; \
 echo "  journalctl -u nexus-drift.service -n 60 --no-pager"; \
 echo "  curl -s localhost:8000/api/infra/drift | python3 -m json.tool"; \
-echo "  cd /home/orcab/nexus/terraform \&\& terraform plan -lock=false"; \
+echo "  cd /home/orcab/nexus/terraform && terraform plan -lock=false"; \
 echo "do NOT reconcile by flipping anything automatic — there is no auto-import by design."'
