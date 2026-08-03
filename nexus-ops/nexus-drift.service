@@ -1,0 +1,40 @@
+[Unit]
+# NEXUS drift detector — READ ONLY. Answers "does Terraform still describe
+# reality?" and reports; it never reconciles. The no-apply guarantee is
+# enforced in backend/infra/drift.py and re-proved on every run.
+Description=NEXUS drift detector (read-only)
+Documentation=file:/home/orcab/nexus/backend/infra/drift.py
+# terraform plan needs the k3s API server: main.tf's kubernetes_manifest (the
+# cert) forces provider connectivity at PLAN time, so there is no offline plan.
+# Without this ordering, every post-boot catch-up run would race k3s and record
+# UNKNOWN instead of a real answer.
+After=network-online.target k3s.service
+Wants=network-online.target
+OnFailure=nexus-drift-failure.service
+
+[Service]
+Type=oneshot
+User=orcab
+
+# systemd units do NOT inherit the shell environment (hard rule #5).
+# KUBECONFIG is required by both kubectl and the terraform kubernetes provider.
+# /snap/bin is on PATH because that is where terraform lives on this box —
+# omit it and the detector reports UNKNOWN forever with a confusing error.
+WorkingDirectory=/home/orcab/nexus/backend
+Environment=KUBECONFIG=/home/orcab/.kube/config
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:/snap/bin
+Environment=DJANGO_SETTINGS_MODULE=nexus_core.settings
+
+ExecStart=/home/orcab/nexus/backend/venv/bin/python manage.py check_drift
+
+# terraform plan takes ~15s normally, but -lock-timeout=20s plus a slow refresh
+# on a cold-booted laptop can stretch it. The command has its own 240s internal
+# timeout; this is the outer backstop.
+TimeoutStartSec=600
+
+# DELIBERATELY NO SuccessExitStatus.
+#   0 = CLEAN    -> success
+#   1 = UNKNOWN  -> failure, OnFailure fires (the detector could not tell)
+#   2 = DRIFT    -> failure, OnFailure fires (real drift found)
+# Both non-zero cases must be loud. The accepted cost is that outstanding drift
+# alerts every hour until someone reconciles it — that is the intended pressure.

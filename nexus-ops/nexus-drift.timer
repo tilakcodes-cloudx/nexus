@@ -1,0 +1,21 @@
+[Unit]
+Description=NEXUS drift detector timer (hourly)
+Documentation=file:/home/orcab/nexus/backend/infra/drift.py
+
+[Timer]
+OnCalendar=hourly
+# Jitter so the detector is not competing with the top of the hour, and so a
+# terraform plan cannot repeatedly collide with anything else on a fixed beat.
+RandomizedDelaySec=300
+AccuracySec=1min
+
+# LOAD-BEARING ON THIS BOX, exactly as in nexus-backup.timer. This is a laptop
+# that gets lid-closed and power-keyed off by hand — 10 of 14 observed boots
+# ended on "Power key pressed short", 4 on "Lid closed". Without Persistent=true
+# every hour the machine is off is an hour the detector silently skips, and the
+# API would serve a stale-but-plausible verdict. With it, a missed run fires
+# shortly after the next boot and the staleness window closes itself.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

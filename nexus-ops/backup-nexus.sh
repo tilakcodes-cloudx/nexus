@@ -28,6 +28,13 @@ PG_CONTAINER="${PG_CONTAINER:-nexus_postgres}"
 PG_DB="${PG_DB:-nexus_core}"
 PG_USER="${PG_USER:-nexus_admin}"
 ENV_FILES=(/home/orcab/nexus/backend/.env /home/orcab/nexus/infra/compose/.env)
+# Terraform state. NOT covered by anything else: `*.tfstate` is gitignored, so
+# this file exists in exactly one place on one laptop, and every local .bak of
+# it sits on the same disk. Losing it does not lose the cluster, but it orphans
+# every Terraform-managed resource — a later apply from empty state tries to
+# CREATE ssmrv's 8 resources and 16 netpol/quotas that already exist, and
+# collides on all of them. Cheap to carry (~85 KB), expensive to reconstruct.
+TFSTATE_FILE="${TFSTATE_FILE:-/home/orcab/nexus/terraform/nexus.tfstate}"
 # Off-box target is Google Drive, NOT R2 — R2 was blocked on having no payment
 # method. `RCLONE_PATH` is a Drive FOLDER, not an S3 bucket; the name changed
 # from RCLONE_BUCKET to stop the S3 vocabulary implying S3 semantics.
@@ -96,6 +103,20 @@ tar czf "$ENVTAR" -C / "${ENV_FILES[@]#/}" || fail "env tarball failed"
 chmod 600 "$ENVTAR"
 log "env tarball -> $(basename "$ENVTAR") ($(stat -c%s "$ENVTAR") bytes)"
 
+# --- 2b. Terraform state ---------------------------------------------------
+# Copied, not dumped — it is already a JSON file. Validated as parseable JSON
+# before it counts, because a truncated state file restores as confidently as a
+# good one and you find out at the worst possible moment.
+TFSTATE_COPY="${STAMP_DIR}/nexus.tfstate-${TS}.json"
+[ -f "$TFSTATE_FILE" ] || fail "terraform state missing at ${TFSTATE_FILE}"
+cp "$TFSTATE_FILE" "$TFSTATE_COPY" || fail "terraform state copy failed"
+python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$TFSTATE_COPY" \
+  || fail "terraform state copy is not valid JSON — refusing to trust this run"
+TF_RESOURCES="$(python3 -c "import json,sys; print(len(json.load(open(sys.argv[1])).get('resources',[])))" "$TFSTATE_COPY")"
+[ "${TF_RESOURCES:-0}" -gt 0 ] || fail "terraform state has 0 resources — refusing to trust this run"
+chmod 600 "$TFSTATE_COPY"
+log "terraform state -> $(basename "$TFSTATE_COPY") (${TF_RESOURCES} resources, $(stat -c%s "$TFSTATE_COPY") bytes)"
+
 # --- 3. Manifest -----------------------------------------------------------
 MANIFEST="${STAMP_DIR}/MANIFEST.txt"
 {
@@ -103,8 +124,9 @@ MANIFEST="${STAMP_DIR}/MANIFEST.txt"
   echo "host: $(hostname)  pg: $(docker exec "$PG_CONTAINER" postgres --version)"
   echo "toc_entries: ${TOC_LINES}"
   echo "live_tilak_site_html_bytes: ${TILAK_LEN}"
+  echo "terraform_state_resources: ${TF_RESOURCES}"
   echo
-  sha256sum "$DUMP" "$ENVTAR" | sed "s#${STAMP_DIR}/##"
+  sha256sum "$DUMP" "$ENVTAR" "$TFSTATE_COPY" | sed "s#${STAMP_DIR}/##"
 } > "$MANIFEST"
 chmod 600 "$DUMP" "$MANIFEST"
 log "manifest written"
@@ -118,9 +140,16 @@ if [ -x "$RCLONE_BIN" ] && [ -f "$RCLONE_CONF" ] && "$RCLONE_BIN" --config "$RCL
   # `rclone ls` writes file lines to STDOUT and its client_id retirement NOTICE
   # to STDERR, so this count is files only. Verified explicitly rather than
   # assumed — if the NOTICE ever landed on stdout it would inflate the count and
-  # let a short upload satisfy the >=3 gate.
+  # let a short upload satisfy the gate.
+  #
+  # The expected count is 4 as of 2026-08-03, NOT 3: dump + env tarball +
+  # manifest + terraform state. It was raised in the same change that added the
+  # state file — leaving it at 3 would have let a run that silently dropped the
+  # new file still pass, which is the exact class of green-over-nothing this
+  # gate exists to catch.
+  EXPECT_FILES=4
   REMOTE_N="$("$RCLONE_BIN" --config "$RCLONE_CONF" ls "${RCLONE_REMOTE}:${RCLONE_PATH}/${TS}/" 2>/dev/null | wc -l)"
-  [ "$REMOTE_N" -ge 3 ] || fail "off-box copy landed only ${REMOTE_N} files, expected 3"
+  [ "$REMOTE_N" -ge "$EXPECT_FILES" ] || fail "off-box copy landed only ${REMOTE_N} files, expected ${EXPECT_FILES}"
   log "off-box OK: ${REMOTE_N} files verified present on ${RCLONE_REMOTE}"
   echo "offbox: ${RCLONE_REMOTE}:${RCLONE_PATH}/${TS}/ (${REMOTE_N} files)" >> "$MANIFEST"
   # The offbox line can only be written AFTER the copy succeeded, which left the

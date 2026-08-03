@@ -12,4 +12,5 @@ urlpatterns = [
     path('cordon', views.cordon, name='infra-cordon'),
     path('nodes', views.nodes, name='infra-nodes'),
     path('cost', views.cost_report, name='infra-cost'),
+    path('drift', views.drift_report, name='infra-drift'),
 ]

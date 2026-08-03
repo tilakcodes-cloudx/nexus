@@ -64,3 +64,6 @@ logs/
 # Editor
 .vscode/
 .idea/
+
+# drift detector cache — machine-generated, per-host, not source
+nexus-ops/drift-state.json

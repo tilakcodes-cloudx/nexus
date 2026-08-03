@@ -1,0 +1,28 @@
+[Unit]
+# OnFailure handler for nexus-drift.service.
+#
+# HONEST SCOPE: this box has no mail transport, no push channel and no paging
+# integration, so "alert" here means A JOURNAL ENTRY plus the dashboard turning
+# red at /drift. It is not a pager. Anyone relying on this to wake them up at
+# 3am is relying on something that does not exist.
+#
+# It is still worth having: it converts a silent non-zero exit into a labelled,
+# greppable record with the exact commands to investigate, and it fires for BOTH
+# failure modes (exit 1 = the detector could not tell, exit 2 = real drift).
+Description=NEXUS drift detector FAILURE handler
+Documentation=file:/home/orcab/nexus/backend/infra/drift.py
+
+[Service]
+Type=oneshot
+User=orcab
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:/snap/bin
+ExecStart=/bin/sh -c '\
+echo "NEXUS DRIFT ALERT: nexus-drift.service exited non-zero."; \
+echo "  exit 1 = UNKNOWN, the detector could not tell (cluster unreachable, state unreadable, lock held)."; \
+echo "  exit 2 = DRIFT, Terraform no longer describes reality."; \
+echo "  Both are real. UNKNOWN is NOT clean."; \
+echo "investigate:"; \
+echo "  journalctl -u nexus-drift.service -n 60 --no-pager"; \
+echo "  curl -s localhost:8000/api/infra/drift | python3 -m json.tool"; \
+echo "  cd /home/orcab/nexus/terraform \&\& terraform plan -lock=false"; \
+echo "do NOT reconcile by flipping anything automatic — there is no auto-import by design."'

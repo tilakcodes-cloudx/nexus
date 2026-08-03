@@ -163,6 +163,19 @@ export async function costReport() {
   } catch (e) { return { ok: false, error: String(e), data: null }; }
 }
 
+// Drift detector. Returns ok:false when the detector cannot be TRUSTED —
+// stale cache, unreachable cluster, unreadable state. Note the distinction the
+// page has to preserve: ok:true + verdict DRIFT is a SUCCESSFUL detection and
+// must render as red-but-trustworthy, while ok:false means "we cannot tell",
+// which is a different and worse thing than "something drifted".
+export async function driftReport() {
+  try {
+    const r = await authedFetch(`${API_BASE}/api/infra/drift`, { cache: 'no-store' });
+    if (!r.ok) throw new Error('status ' + r.status);
+    return { ok: true, data: await r.json() };
+  } catch (e) { return { ok: false, error: String(e), data: null }; }
+}
+
 export async function cordonNode(node, action) {
   try {
     const r = await authedFetch(`${API_BASE}/api/infra/cordon`, {

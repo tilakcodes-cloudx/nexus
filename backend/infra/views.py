@@ -891,3 +891,85 @@ def cost_report(request):
         'availability': avail,                                           # H8
         'partial': partial,
     })
+
+
+# ===========================================================================
+# DRIFT DETECTOR — does Terraform still describe reality?
+#
+# Signal 1 (three-way set diff) runs LIVE on every request: it is three cheap
+# reads and it is the only thing that can see an untracked tenant.
+#
+# Signal 2 (terraform plan) is served from the cache the hourly timer writes.
+# It is NOT run inside the request: `terraform plan` takes ~15s, takes a state
+# lock, and would contend with a human mid-apply. The cost of caching is
+# staleness, so staleness is reported as a first-class finding rather than
+# hidden — a detector that quietly stopped running must not look clean.
+#
+# This endpoint CANNOT reconcile anything. infra/drift.py permits exactly one
+# terraform subcommand (`plan`) and refuses every mutating one by raising.
+# ===========================================================================
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def drift_report(request):
+    from . import drift as drift_mod
+
+    payload = {
+        'checked_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+        'read_only': True,
+        'allowed_terraform_subcommands': sorted(drift_mod.TF_ALLOWED_SUBCOMMANDS),
+    }
+
+    # ---- Signal 1: live -------------------------------------------------
+    try:
+        payload['signal1'] = drift_mod.three_way_diff()
+    except Exception as e:
+        # No silent zeros: a failed kubectl would otherwise compare live={}
+        # against everything and report the whole platform as phantom.
+        return Response({
+            'ok': False,
+            'stage': 'signal1',
+            'error': 'three-way diff failed: %s' % e,
+            **payload,
+        }, status=200)
+
+    # ---- Signal 2: cached by the timer ----------------------------------
+    cache = drift_mod.read_cache()
+    payload['signal2_cache'] = cache
+
+    if not cache.get('available'):
+        return Response({
+            'ok': False,
+            'stage': 'signal2',
+            'error': cache.get('error') or 'terraform plan result unavailable',
+            'hint': 'systemctl status nexus-drift.timer nexus-drift.service',
+            **payload,
+        }, status=200)
+
+    if cache.get('stale'):
+        return Response({
+            'ok': False,
+            'stage': 'signal2',
+            'error': 'terraform plan result is STALE: %ss old, limit %ss. The '
+                     'detector has fallen behind reality and its verdict cannot '
+                     'be trusted.' % (cache.get('age_seconds'),
+                                      cache.get('stale_after_seconds')),
+            'hint': 'systemctl status nexus-drift.timer nexus-drift.service',
+            **payload,
+        }, status=200)
+
+    signal2 = cache.get('signal2') or {}
+    if signal2.get('status') == 'UNKNOWN':
+        return Response({
+            'ok': False,
+            'stage': 'signal2',
+            'error': 'terraform plan could not be evaluated (exit=%s): %s'
+                     % (signal2.get('exit_code'), signal2.get('error')),
+            **payload,
+        }, status=200)
+
+    # ok=True means "this answer is trustworthy", NOT "everything is clean".
+    # A confirmed DRIFT verdict is a successful detection.
+    payload['verdict'] = drift_mod.combine([payload['signal1'].get('status'),
+                                            signal2.get('status')])
+    payload['signal2'] = signal2
+    return Response({'ok': True, **payload})
