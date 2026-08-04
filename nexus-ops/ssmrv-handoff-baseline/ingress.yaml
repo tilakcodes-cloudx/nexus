@@ -1,0 +1,45 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  creationTimestamp: "2026-07-26T22:16:53Z"
+  generation: 1
+  labels:
+    app.kubernetes.io/managed-by: terraform
+    app.kubernetes.io/part-of: nexus
+    nexus.io/provisioned-by: gitops
+    nexus.io/tenant: ssmrv
+  name: ssmrv-ingress
+  namespace: tenant-ssmrv
+  resourceVersion: "400867"
+  uid: 586cdb78-8281-4d18-9a33-06679755d059
+spec:
+  ingressClassName: traefik
+  rules:
+  - host: ssmrv.nexus.local
+    http:
+      paths:
+      - backend:
+          service:
+            name: ssmrv-svc
+            port:
+              number: 80
+        path: /
+        pathType: Prefix
+  - host: ssmrv.orcanexus.online
+    http:
+      paths:
+      - backend:
+          service:
+            name: ssmrv-svc
+            port:
+              number: 80
+        path: /
+        pathType: Prefix
+  tls:
+  - hosts:
+    - ssmrv.nexus.local
+    secretName: ssmrv-tls-secret
+status:
+  loadBalancer:
+    ingress:
+    - ip: 192.168.31.131

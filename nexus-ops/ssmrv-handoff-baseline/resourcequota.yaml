@@ -1,0 +1,32 @@
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  creationTimestamp: "2026-07-19T13:34:38Z"
+  labels:
+    app.kubernetes.io/managed-by: terraform
+    app.kubernetes.io/part-of: nexus
+    nexus.io/provisioned-by: gitops
+  name: ssmrv-quota
+  namespace: tenant-ssmrv
+  resourceVersion: "340079"
+  uid: f4e9c1f1-3ed3-4c7e-bc4f-a28eaca1b3c3
+spec:
+  hard:
+    limits.cpu: "2"
+    limits.memory: 2560Mi
+    pods: "15"
+    requests.cpu: 500m
+    requests.memory: 640Mi
+status:
+  hard:
+    limits.cpu: "2"
+    limits.memory: 2560Mi
+    pods: "15"
+    requests.cpu: 500m
+    requests.memory: 640Mi
+  used:
+    limits.cpu: 400m
+    limits.memory: 512Mi
+    pods: "2"
+    requests.cpu: 100m
+    requests.memory: 128Mi

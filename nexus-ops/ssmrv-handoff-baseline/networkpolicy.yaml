@@ -1,0 +1,29 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  creationTimestamp: "2026-07-19T13:34:38Z"
+  generation: 2
+  labels:
+    app.kubernetes.io/managed-by: terraform
+    app.kubernetes.io/part-of: nexus
+    nexus.io/provisioned-by: gitops
+  name: ssmrv-deny-cross-tenant
+  namespace: tenant-ssmrv
+  resourceVersion: "296086"
+  uid: 0b2f6d64-e7f1-4f84-aa32-6f32dee70bc9
+spec:
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          nexus.io/tenant: ssmrv
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: traefik
+  podSelector: {}
+  policyTypes:
+  - Ingress

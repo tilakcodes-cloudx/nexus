@@ -1,0 +1,29 @@
+kubernetes_resource_quota.tenant_isolation_only["tilak"]: Refreshing state... [id=tenant-tilak/tilak-quota]
+kubernetes_resource_quota.tenant_isolation_only["testing"]: Refreshing state... [id=tenant-testing/testing-quota]
+kubernetes_network_policy.tenant_isolation_only["jb"]: Refreshing state... [id=tenant-jb/jb-deny-cross-tenant]
+kubernetes_network_policy.tenant_isolation_only["helpinghearts"]: Refreshing state... [id=tenant-helpinghearts/helpinghearts-deny-cross-tenant]
+kubernetes_network_policy.tenant_isolation_only["testing"]: Refreshing state... [id=tenant-testing/testing-deny-cross-tenant]
+kubernetes_network_policy.tenant_isolation_only["demo2"]: Refreshing state... [id=tenant-demo2/demo2-deny-cross-tenant]
+kubernetes_network_policy.tenant_isolation_only["rahul"]: Refreshing state... [id=tenant-rahul/rahul-deny-cross-tenant]
+kubernetes_network_policy.tenant_isolation_only["tilak"]: Refreshing state... [id=tenant-tilak/tilak-deny-cross-tenant]
+kubernetes_network_policy.tenant_isolation_only["chaitanya"]: Refreshing state... [id=tenant-chaitanya/chaitanya-deny-cross-tenant]
+kubernetes_resource_quota.tenant_isolation_only["helpinghearts"]: Refreshing state... [id=tenant-helpinghearts/helpinghearts-quota]
+kubernetes_resource_quota.tenant_isolation_only["chaitanya"]: Refreshing state... [id=tenant-chaitanya/chaitanya-quota]
+kubernetes_namespace.tenant["ssmrv"]: Refreshing state... [id=tenant-ssmrv]
+kubernetes_resource_quota.tenant_isolation_only["jb"]: Refreshing state... [id=tenant-jb/jb-quota]
+kubernetes_resource_quota.tenant_isolation_only["rahul"]: Refreshing state... [id=tenant-rahul/rahul-quota]
+kubernetes_resource_quota.tenant_isolation_only["demo2"]: Refreshing state... [id=tenant-demo2/demo2-quota]
+data.kubernetes_config_map.tenant_site["ssmrv"]: Reading...
+kubernetes_service.tenant_svc["ssmrv"]: Refreshing state... [id=tenant-ssmrv/ssmrv-svc]
+kubernetes_resource_quota.tenant["ssmrv"]: Refreshing state... [id=tenant-ssmrv/ssmrv-quota]
+kubernetes_network_policy.tenant_isolation["ssmrv"]: Refreshing state... [id=tenant-ssmrv/ssmrv-deny-cross-tenant]
+data.kubernetes_config_map.tenant_site["ssmrv"]: Read complete after 0s [id=tenant-ssmrv/ssmrv-site]
+kubernetes_deployment.tenant_app["ssmrv"]: Refreshing state... [id=tenant-ssmrv/ssmrv-app]
+kubernetes_horizontal_pod_autoscaler_v2.tenant_hpa["ssmrv"]: Refreshing state... [id=tenant-ssmrv/ssmrv-hpa]
+kubernetes_manifest.tenant_certificate["ssmrv"]: Refreshing state...
+kubernetes_ingress_v1.tenant_ingress["ssmrv"]: Refreshing state... [id=tenant-ssmrv/ssmrv-ingress]
+
+No changes. Your infrastructure matches the configuration.
+
+Terraform has compared your real infrastructure against your configuration
+and found no differences, so no changes are needed.

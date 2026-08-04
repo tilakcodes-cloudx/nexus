@@ -1,0 +1,32 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  creationTimestamp: "2026-07-26T22:16:52Z"
+  generation: 1
+  labels:
+    app.kubernetes.io/managed-by: terraform
+    app.kubernetes.io/part-of: nexus
+    nexus.io/provisioned-by: gitops
+  name: ssmrv-tls
+  namespace: tenant-ssmrv
+  resourceVersion: "294442"
+  uid: 8cae9334-1c81-4647-a0f6-51595fa1967f
+spec:
+  dnsNames:
+  - ssmrv.nexus.local
+  issuerRef:
+    kind: ClusterIssuer
+    name: nexus-selfsigned-issuer
+  secretName: ssmrv-tls-secret
+status:
+  conditions:
+  - lastTransitionTime: "2026-07-26T22:16:53Z"
+    message: Certificate is up to date and has not expired
+    observedGeneration: 1
+    reason: Ready
+    status: "True"
+    type: Ready
+  notAfter: "2026-10-24T22:16:53Z"
+  notBefore: "2026-07-26T22:16:53Z"
+  renewalTime: "2026-09-24T22:16:53Z"
+  revision: 1

@@ -1,0 +1,353 @@
+# SSMRV WORKLOAD HANDOFF — Terraform → Django
+
+**Goal (Option C in the convergence discussion, decided 2026-08-04):** Django owns the
+WORKLOAD for all eight tenants including ssmrv — Deployment, Service, HPA, Ingress,
+Certificate. Terraform owns ISOLATION only — NetworkPolicy and ResourceQuota (and,
+later, the namespace) — for all eight.
+
+After this migration, `ssmrv` sits in `var.isolation_only_tenants` alongside the other
+seven, and `var.tenants` is empty.
+
+**Pod-spec decision: OPTION A — harden Django's provisioner UP to ssmrv's spec.**
+Rejected: option B, letting ssmrv fall to Django's current weaker spec. B was a real
+security regression (loses non-root, read-only rootfs, cap-drop, digest pin) on the one
+tenant that passes the CI gate today, and it would have happened as a *side effect* of a
+state migration rather than as a decision. A converges upward: the other seven tenants
+inherit the hardening at their next redeploy.
+
+**STATUS: Step 0 only. Nothing has been migrated.**
+
+---
+
+## THIS IS NOT A STATE-ONLY OPERATION
+
+Five findings, all measured on 2026-08-04 before any change. Each one changes the shape
+of the migration. Do not re-derive these.
+
+### 1. Django cannot rebuild ssmrv's workload — it builds a weaker, structurally incompatible one
+
+| | Terraform (live ssmrv) | Django provisioner (today) |
+|---|---|---|
+| container name | `app` | `ssmrv-app` |
+| image | `nginx-unprivileged@sha256:a718212f…` | `nginx:alpine`, unpinned |
+| container port | 8080 | 80 |
+| pod securityContext | runAsNonRoot, uid 101, fsGroup 101 | **none** |
+| container securityContext | readOnlyRootFS, drop ALL, no-escalation | **none** |
+| tmpfs volumes | `/tmp`, `/var/cache/nginx` (16Mi each) | none |
+| memory limit | 256Mi | 128Mi |
+
+**The container-name mismatch is the live trap.** `serializers.py:79` →
+`provision_tenant_namespace()` → `apps_v1.patch_namespaced_deployment`
+(`k8s_provisioner.py:260`) is a **strategic-merge patch, and `containers` merges on
+`name`**. Patching a container called `ssmrv-app` into a Deployment whose container is
+called `app` does not replace it — it **adds a second container**, which inherits the
+pod-level `runAsUser: 101` and CrashLoopBackOffs.
+
+That is exactly the 2026-07-30..08-02 wedge, and it fires on the first redeploy after a
+naive handoff. Step 2 exists to defuse it.
+
+### 2. The CI security gate breaks — both ways. MEASURED, not predicted.
+
+Baseline reproduces the documented Phase 6 number exactly:
+
+    docker run --rm -v "$PWD:/src" -w /src ghcr.io/bridgecrewio/checkov:3.3.8 \
+      -d terraform/ --framework terraform --quiet --compact
+    -> Passed checks: 30, Failed checks: 0
+
+Two variants, each run against a throwaway copy of `terraform/`:
+
+| variant | result |
+|---|---|
+| ssmrv moved to `isolation_only_tenants`, sections 4-8 **left in main.tf** | **28 passed / 2 FAILED** — CKV_K8S_14, CKV_K8S_43 |
+| sections 4-8 **deleted from main.tf** | **no checks at all**, exit 0 |
+
+The first is the trap `terraform.tfvars` already documents: with an empty `for_each`,
+Checkov cannot resolve `each.value.image`, sees a blank image, and fails the digest
+checks. **CI goes red and blocks merge.**
+
+The second is worse and quieter. It is not "28 passed" — Checkov emits **no results
+section whatsoever**. The five surviving resources (namespace, 2 quotas, 2 netpols)
+attract zero Kubernetes policies. The gate that was proven with a real red→green cycle
+would pass over **nothing**, forever, and nothing would say so.
+
+**That is hard rule #2 in its purest form, and it is why Step 3 is a PREREQUISITE and
+not a follow-up.** The security gate must follow the workload to Django, or this
+migration silently retires Phase 6's headline result.
+
+### 3. An empty `var.tenants` plans to DESTROY `tenant-ssmrv`
+
+`kubernetes_namespace.tenant` (`main.tf:26`) is `for_each = var.tenants`. Emptying that
+map removes the namespace resource from config, and namespace deletion **cascades to the
+entire tenant**. This must be handled explicitly in the same change — never discovered
+at apply time. See Step 4.
+
+### 4. The certificate is a ONE-WAY DOOR
+
+`kubernetes_manifest.tenant_certificate` (`main.tf:388`) **cannot be `terraform
+import`ed** — a known blocker from the convergence scoping. Once forgotten, it cannot be
+put back into state while the live object exists.
+
+Rollback is therefore **not symmetric**. Reversing after Step 4 means deleting the live
+`ssmrv-tls` Certificate and letting Terraform recreate it. Blast radius is small — that
+cert covers only `ssmrv.nexus.local`; the public `ssmrv.orcanexus.online` host is
+Cloudflare-terminated and needs no in-cluster cert — but it is a live delete and it must
+be a decision, not a surprise.
+
+### 5. Hardening the provisioner NAIVELY breaks the other seven tenants
+
+If the provisioner starts emitting `containerPort: 8080`, the other seven tenants'
+Services still target port 80 — and `create_namespaced_service` is a **409 no-op**
+(`k8s_provisioner.py:277`), so Django will never fix them. Each of the seven would break
+at its **next redeploy**, not at deploy time, which is the hardest kind of breakage to
+attribute. Step 1 must make the Service call patch on 409.
+
+### Two things that came out CLEAN
+
+- **IngressClass:** `traefik` is the cluster's default IngressClass
+  (`is-default-class: true`), so Django's class-less Ingress is mutated to `traefik` by
+  admission. Verified on all four sampled tenants. No gap.
+- **Drift detector needs no change:** `drift.py:208` harvests `index_key` across every
+  `kubernetes_*` resource, so ssmrv stays visible to Signal 1 through its netpol/quota.
+- `nexus-tenant` (the Django namespace label) is decorative — nothing reads it
+  (`grep` across .py/.js/.jsx/.tf/.sh/.yaml). Dropping it later is safe.
+
+---
+
+## STEP 0 — Backups and baseline (NO CHANGES)
+
+Establishes the evidence a later diff is judged against. Everything here is read-only
+except the `cp`s.
+
+```bash
+cd /home/orcab/nexus/terraform
+cp nexus.tfstate    nexus.tfstate.bak-$(date +%Y%m%d-%H%M%S)-prehandoff
+cp main.tf          main.tf.bak-$(date +%Y%m%d-%H%M%S)
+cp terraform.tfvars terraform.tfvars.bak-$(date +%Y%m%d-%H%M%S)
+
+# Live baseline of every object about to change hands
+B=/home/orcab/nexus/nexus-ops/ssmrv-handoff-baseline
+kubectl get deploy ssmrv-app  -n tenant-ssmrv -o yaml > $B/deploy.yaml
+kubectl get svc    ssmrv-svc  -n tenant-ssmrv -o yaml > $B/svc.yaml
+# …hpa, ingress, certificate, netpol, quota, namespace
+
+terraform state list            > $B/tfstate-list.txt
+terraform plan -detailed-exitcode      # MUST be exit 0 before starting
+```
+
+**Baselines are committed to the repo on purpose.** `/tmp` is wrong here: this node is a
+laptop that is power-keyed off most days, so `/tmp` does not survive the migration
+window. The repo is pushed to GitHub, which makes the baseline off-box too.
+
+**Do not start from a dirty plan.** A non-zero `-detailed-exitcode` here means there is
+pre-existing drift, and you will not be able to attribute any later diff to this
+migration. Reconcile first.
+
+Also run a fresh off-box backup — `nexus.tfstate` is in the 4-file backup set, and it is
+the file this migration edits:
+
+    sudo systemctl start nexus-backup.service
+
+### Step 0 RESULT — executed 2026-08-04 19:54, CLEAN
+
+Backups, all three verified **byte-identical to source** with `cmp` (a backup nobody
+compared is not a backup):
+
+    terraform/nexus.tfstate.bak-20260804-195447-prehandoff   85007 B, 11 resources, serial 52
+    terraform/main.tf.bak-20260804-195447                    19260 B
+    terraform/terraform.tfvars.bak-20260804-195447            6508 B
+
+The state backup was additionally asserted to parse as JSON and hold **>0 resources** —
+a truncated state file restores as confidently as a good one.
+
+Baseline artefacts in `nexus-ops/ssmrv-handoff-baseline/`:
+
+| file | contents |
+|---|---|
+| `deploy.yaml` … `configmap-site.yaml` | 9 live manifests, 412 lines total |
+| `tfstate-list.txt` | 23 addresses — 7 ssmrv workload + 1 data source + 15 isolation |
+| `tenant-http-baseline.txt` | **8/8 tenants HTTP 200** through Traefik |
+| `plan-baseline.txt` | `terraform plan -detailed-exitcode` → **exit 0, "No changes"** |
+| `checkov-baseline.txt` | **30 passed / 0 failed** — the number Step 3 must preserve |
+
+`managedFields` is absent from all nine manifests (kubectl omits it by default since
+1.21), which is what keeps the Step 5 diff readable.
+
+**Gate satisfied: the plan is CLEAN at exit 0**, so any diff from here is attributable to
+this migration.
+
+**OUTSTANDING — needs a human, sudo cannot authenticate from the agent shell:**
+
+    sudo systemctl start nexus-backup.service
+    journalctl -u nexus-backup.service -n 20 --no-pager   # want: off-box OK: 4 files … on gdrive2
+
+The three `.bak` files above all live on the same laptop disk as the originals. Until
+that runs, this migration's rollback material has **no off-box copy**.
+
+---
+
+## STEP 1 — Harden the provisioner (code only, no cluster change)
+
+Make `k8s_provisioner.py`'s Deployment byte-equivalent to `main.tf` section 4:
+digest-pinned `nginx-unprivileged`, `containerPort: 8080`, pod + container
+securityContext, both memory-backed emptyDirs, memory limit **256Mi** (matching
+`QUOTA_MEM_LIMIT_PER_POD_MI`, so the quota arithmetic stays coherent — see the constants
+block at the top of that file).
+
+Three things that MUST land in the same edit:
+
+1. **Container name: adopt `f"{schema_name}-app"`** as the target, and align ssmrv to it
+   in Step 2. Do **NOT** switch the provisioner to `app` — that is finding 1 inverted,
+   and it would add a second container to all seven Django tenants on redeploy.
+2. **Service must PATCH on 409**, not no-op, or the port move to 8080 strands the seven
+   (finding 5).
+3. **Roll out deliberately.** These take effect per-tenant at next redeploy. Rehearse on
+   a throwaway tenant, per the `hosttest` / `coldtest` precedent.
+
+Verify with no cluster contact: render the provisioner's Deployment body to YAML and
+diff it against `ssmrv-handoff-baseline/deploy.yaml`.
+
+## STEP 2 — Align the live Deployment WHILE TERRAFORM STILL OWNS IT
+
+The key to a clean handoff. Change `main.tf:185` from `name = "app"` to
+`name = "${each.key}-app"` and apply from a saved plan (hard rule #3):
+
+```bash
+terraform plan -out=align.tfplan
+terraform show -json align.tfplan | <leaf-by-leaf walk>   # the helpinghearts review method
+terraform apply align.tfplan && rm align.tfplan
+kubectl rollout status deploy/ssmrv-app -n tenant-ssmrv
+```
+
+Terraform performs the last mutation, reviewably, and hands Django an object its patch
+is **structurally inert** against. Rolling update at 2 replicas (maxSurge 1,
+maxUnavailable 0) — zero downtime.
+
+**Review the plan as JSON, not as prose.** `terraform plan`'s human-readable output hides
+blocks behind `# (N unchanged … hidden)`. That is what let the helpinghearts drift sit
+open for a session.
+
+## STEP 3 — Re-point the security gate (BEFORE the handoff)
+
+Add a CI step that renders the provisioner's Deployment to YAML and scans it with
+`checkov --framework kubernetes`. The gate then follows the workload instead of
+evaporating with it.
+
+**Prove it the way Phase 6 was proven: a deliberate RED run first.** Strip the
+securityContext, confirm the build fails, restore it, confirm green. A gate that has
+only ever been seen passing has not been tested.
+
+Without this step, Step 4 is the change that silently retires the CI security gate.
+
+## STEP 4 — The state handoff (mutates NOTHING in the cluster)
+
+Delete sections 4-8 from `main.tf` (Deployment, Service, HPA, Certificate, Ingress, and
+the `tenant_site` data source), then declare the forgetting explicitly:
+
+```hcl
+removed {
+  from = kubernetes_deployment.tenant_app
+  lifecycle { destroy = false }     # FORGET, not delete. Omitting this destroys ssmrv.
+}
+# …same for tenant_svc, tenant_hpa, tenant_ingress, tenant_certificate,
+#   and kubernetes_namespace.tenant  (see the namespace note below)
+
+moved {
+  from = kubernetes_resource_quota.tenant["ssmrv"]
+  to   = kubernetes_resource_quota.tenant_isolation_only["ssmrv"]
+}
+moved {
+  from = kubernetes_network_policy.tenant_isolation["ssmrv"]
+  to   = kubernetes_network_policy.tenant_isolation_only["ssmrv"]
+}
+```
+
+Then move ssmrv's block from `tenants` to `isolation_only_tenants` in `terraform.tfvars`
+(`display_name` + `max_replicas = 10`).
+
+**Use `removed`/`moved` blocks, not `terraform state rm`/`mv`.** They are declarative,
+visible in the plan, reviewable in a PR, and CI can scan them. Terraform is v1.15.8, so
+both are available.
+
+**PREDICTED PLAN — verify, do not assume: `0 to add, 1 to change, 0 to destroy`.**
+The one change is the NetworkPolicy's intra-namespace selector moving from
+`nexus.io/tenant` (section 3) to `kubernetes.io/metadata.name` (section 9). The quota
+should show **no change** — sections 2 and 9 compute identical values at
+`max_replicas = 10`. **Anything else in that plan means STOP and re-read.**
+
+That netpol edit is a live write to an isolation control, so re-run both probes with the
+**settled-pod method**, including the own-service control call. A bad podSelector
+strangles the tenant's own pod-to-pod traffic while the site still serves 200 through
+Traefik — a failure that looks perfectly healthy from outside.
+
+**On the namespace:** forget it here too, so ssmrv is exactly uniform with the other
+seven. Add namespace management for all eight later, as its own change with eight
+imports. The alternative — a `moved` block into a new
+`kubernetes_namespace.tenant_isolation_only` now — forces importing the other seven in
+the same commit (or Terraform tries to create namespaces that already exist) and
+rewrites labels on seven live namespaces. Doable, but it is a second concern riding
+along on this one.
+
+## STEP 5 — Prove Django can actually own it
+
+State forgetting is not ownership. Redeploy ssmrv through the Django path
+(`POST /api/tenants/` with `subdomain=ssmrv` — the existing-tenant branch at
+`serializers.py:39`) and confirm the patch is a genuine no-op on structure:
+
+```bash
+kubectl get deploy ssmrv-app -n tenant-ssmrv -o yaml > /tmp/deploy-after.yaml
+diff nexus-ops/ssmrv-handoff-baseline/deploy.yaml /tmp/deploy-after.yaml
+    # expect: site-hash annotation + rollout metadata ONLY
+kubectl get pod -n tenant-ssmrv          # expect 2/2, ONE container each
+curl -s -o /dev/null -w '%{http_code}\n' \
+  -H "Host: ssmrv.orcanexus.online" http://10.43.240.242/
+```
+
+The `nexus/site-hash` annotation **will** change — Django hashes `site_html`, Terraform
+hashed the ConfigMap JSON — so pods roll once. Content is unaffected: verified
+2026-08-04 that `md5(ssmrv-site ConfigMap) == md5(Tenant.site_html) ==
+4da48c5fc9a7cfb3016b654243a238e1`, so the ConfigMap replace is a no-op on content.
+
+**Rehearse on a throwaway tenant first.** If the patch misbehaves, the failure mode is a
+stalled rollout with the old pods still serving (the 2026-07-30 signature) — survivable,
+but see it on a disposable tenant, not on ssmrv.
+
+## STEP 6 — Cleanup and record
+
+ssmrv's Deployment still carries `app.kubernetes.io/managed-by: terraform` and
+`nexus.io/provisioned-by: gitops`, and Django's patch does not strip them — so
+`kubectl get all -l managed-by=terraform` would lie about what is code-managed. Relabel
+to match the Django path (Django-owned deployments carry no labels at all today).
+
+Then update: `main.tf` section 9's header (note 1 currently asserts no namespace is
+Terraform-owned), the `terraform.tfvars` registry comments, CLAUDE.md, and re-run the
+drift detector to a CLEAN verdict.
+
+---
+
+## DOWNTIME
+
+| step | cluster mutation | downtime |
+|---|---|---|
+| 0 | none (reads + `cp`) | none |
+| 1, 3 | none (code + CI only) | none |
+| 2 | rolling update, maxUnavailable 0 | none |
+| 4 | **none** — `removed`/`moved` touch state only; one netpol selector update | none |
+| 5 | one rolling update from the annotation change | none |
+| 6 | label patch | none |
+
+The only irreversible moment is Step 4's certificate (finding 4). Everything else rolls
+back by restoring the state backup and reverting `main.tf` / `terraform.tfvars`; the
+Deployment, Service, HPA and Ingress can all be re-imported.
+
+## OUT OF SCOPE — deliberately
+
+- **Namespace management for all eight tenants.** Its own change: eight imports, seven
+  live label rewrites. Benefits from ssmrv having gone first.
+- **Rolling the hardened provisioner across the other seven.** Step 1 makes it possible;
+  actually redeploying seven live tenants is a separate, staged decision.
+- **Auto-reconcile in the drift detector.** Still waiting on drift-frequency data.
+
+## CHANGE LOG
+
+- **2026-08-04** — Document created. Option A chosen. Step 0 executed; steps 1-6 not
+  started. Findings 1-5 measured before any change.
