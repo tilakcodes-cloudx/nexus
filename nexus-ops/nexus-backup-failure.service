@@ -13,6 +13,15 @@
 # the shell string and the alert printed a command that silently did nothing
 # when pasted. That defect lived in the installed unit until someone read the
 # journal. Keep these lines plain: no backslash escapes inside the echo text.
+#
+# NOTE ON THE DISCRIMINATOR (fixed 2026-08-04). This handler used to tell the
+# reader that an off-box failure says "off-box copy FAILED". That string is
+# printed by exactly ONE of the six off-box fail paths in backup-nexus.sh. The
+# first real failure — a bad RCLONE_REMOTE, caught by the OnFailure test — was
+# an off-box failure that printed none of it, so anyone following this text
+# would have grepped, found nothing, and concluded the LOCAL dump had failed,
+# which is the worse mode. The prefix "FATAL: off-box" covers all six. If you
+# add another off-box fail path, keep that prefix or this alert lies again.
 Description=NEXUS backup FAILURE handler
 Documentation=file:/home/orcab/nexus/nexus-ops/backup-nexus.sh
 
@@ -29,8 +38,8 @@ echo "READ THIS FIRST — the two failure modes are NOT equally bad:"; \
 echo "  1. LOCAL dump failed      -> you have no new backup at all."; \
 echo "  2. OFF-BOX copy failed    -> the local dump is probably fine, but this"; \
 echo "     run never reached Google Drive. Local-only is one disk on a laptop."; \
-echo "  The log line distinguishes them: an off-box failure says"; \
-echo "  \"off-box copy FAILED - local backup is fine but this run is NOT off-box\"."; \
+echo "  Tell them apart by the FATAL line: EVERY off-box failure begins"; \
+echo "  FATAL: off-box   -- and no local-dump failure does. Grep for that."; \
 echo ""; \
 echo "investigate:"; \
 echo "  journalctl -u nexus-backup.service -n 80 --no-pager"; \
@@ -40,6 +49,10 @@ echo ""; \
 echo "a run WITHOUT a .ok marker is a failed run - do not count it as a backup."; \
 echo ""; \
 echo "likely causes, in the order they actually happen here:"; \
+echo "  - remote gdrive2 absent, renamed or mistyped in rclone.conf. The FATAL"; \
+echo "    line names what it looked for and lists what is configured. Likeliest"; \
+echo "    just after a hand-edit: pending step 8 drops the old [gdrive] block,"; \
+echo "    so check that [gdrive2] is the one that survived."; \
 echo "  - Google Drive OAuth token expired or revoked (remote gdrive2)"; \
 echo "  - EXPECT_FILES gate: the file count changed but the gate was not raised"; \
 echo "  - docker/postgres down, so pg_dump could not run"; \

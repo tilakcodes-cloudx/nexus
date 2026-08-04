@@ -143,8 +143,52 @@ chmod 600 "$DUMP" "$MANIFEST"
 log "manifest written"
 
 # --- 4. Off-box copy (tier 2) ---------------------------------------------
-# Skipped loudly, never silently, when the off-box remote is not configured.
-if [ -x "$RCLONE_BIN" ] && [ -f "$RCLONE_CONF" ] && "$RCLONE_BIN" --config "$RCLONE_CONF" listremotes 2>/dev/null | grep -q "^${RCLONE_REMOTE}:"; then
+# An unusable off-box target now FAILS the run. It did not always, and the old
+# behaviour is worth recording because it looked correct:
+#
+#   if <bin && conf && remote configured>; then <copy> else log SKIPPED; fi
+#
+# A revoked TOKEN failed loudly — `rclone copy` errors and hits `fail`. But an
+# ABSENT, renamed or typo'd remote never reached `rclone copy` at all: it took
+# the else branch, logged "THIS BACKUP EXISTS ONLY ON THIS DISK", wrote
+# "offbox: NOT CONFIGURED" into the manifest, and then ran on to touch the .ok
+# marker and exit 0. The run counted as a SUCCESS. The timer stayed green and
+# OnFailure=nexus-backup-failure.service never fired, so nothing announced that
+# the only copy of this data was now one disk on a laptop.
+#
+# It was loud in the journal, which is why this survived review — but the
+# journal is precisely the thing nobody watches succeed. Same family as
+# verify_secretkey.sh and the docker-exec password check: a check whose failure
+# path nobody has ever seen. Hard rule #2.
+#
+# The concrete trigger: the pending `[gdrive]` cleanup edits rclone.conf, and a
+# slip that removed `[gdrive2]` instead would have downgraded every future run
+# to local-only with a green timer.
+#
+# ESCAPE HATCH — ALLOW_LOCAL_ONLY=1 restores the skip, for a box that genuinely
+# has no off-box target. Deliberately opt-IN and recorded in the manifest, so a
+# local-only run is a decision someone made, not an accident they inherited.
+if [ "${ALLOW_LOCAL_ONLY:-0}" = "1" ]; then
+  log "off-box: SKIPPED — ALLOW_LOCAL_ONLY=1 was set explicitly."
+  log "off-box: THIS BACKUP EXISTS ONLY ON THIS DISK."
+  echo "offbox: SKIPPED — ALLOW_LOCAL_ONLY=1 (deliberate, local only)" >> "$MANIFEST"
+else
+  # Checked one at a time so the FATAL line names WHICH prerequisite is wrong,
+  # rather than one message listing three possibilities and leaving the reader
+  # to guess at 3am.
+  [ -x "$RCLONE_BIN" ] \
+    || fail "off-box: rclone not executable at ${RCLONE_BIN} — local backup is fine but this run is NOT off-box"
+  [ -f "$RCLONE_CONF" ] \
+    || fail "off-box: rclone config missing at ${RCLONE_CONF} — local backup is fine but this run is NOT off-box"
+  # Captured to a variable and matched with a here-string rather than piped
+  # into `grep -q`. Under `set -o pipefail`, grep -q exits on first match and
+  # can SIGPIPE the writer, making the PIPELINE return 141 — which would fail a
+  # run whose remote is present and correct. A false alarm here is expensive:
+  # it fires the alert and teaches everyone to ignore it.
+  REMOTES="$("$RCLONE_BIN" --config "$RCLONE_CONF" listremotes 2>/dev/null || true)"
+  grep -q "^${RCLONE_REMOTE}:" <<< "$REMOTES" \
+    || fail "off-box: remote '${RCLONE_REMOTE}' is not in ${RCLONE_CONF} (have: $(printf '%s' "$REMOTES" | tr '\n' ' ')) — check RCLONE_REMOTE, expected 'gdrive2'; local backup is fine but this run is NOT off-box"
+
   log "off-box: copying to ${RCLONE_REMOTE}:${RCLONE_PATH}/${TS}/"
   "$RCLONE_BIN" --config "$RCLONE_CONF" copy "$STAMP_DIR" "${RCLONE_REMOTE}:${RCLONE_PATH}/${TS}/" \
     || fail "off-box copy FAILED — local backup is fine but this run is NOT off-box"
@@ -169,12 +213,8 @@ if [ -x "$RCLONE_BIN" ] && [ -f "$RCLONE_CONF" ] && "$RCLONE_BIN" --config "$RCL
   # were always identical — only this trailing line was missing — but a
   # verification that cries wolf gets ignored, so re-push the manifest.
   "$RCLONE_BIN" --config "$RCLONE_CONF" copy "$MANIFEST" "${RCLONE_REMOTE}:${RCLONE_PATH}/${TS}/" \
-    || fail "manifest re-push FAILED — remote manifest is stale"
+    || fail "off-box: manifest re-push FAILED — remote manifest is stale"
   log "off-box: manifest re-pushed with offbox line"
-else
-  log "off-box: SKIPPED — remote '${RCLONE_REMOTE}' not configured (rclone bin/config/remote missing)."
-  log "off-box: THIS BACKUP EXISTS ONLY ON THIS DISK."
-  echo "offbox: NOT CONFIGURED — local only" >> "$MANIFEST"
 fi
 
 # --- 5. Retention ----------------------------------------------------------
