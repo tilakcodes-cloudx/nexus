@@ -40,24 +40,28 @@ BASELINE = os.path.join(REPO, 'nexus-ops', 'ssmrv-handoff-baseline')
 # ---------------------------------------------------------------------------
 # PATHS WHERE THE EMITTED SPEC IS KNOWINGLY AHEAD OF LIVE ssmrv.
 #
-# The Checkov hardening of 2026-08-04 (CKV_K8S_40/38/31) moved BOTH
-# terraform/main.tf section 4 and the provisioner. Terraform's CODE and the
-# provisioner agree; the live ssmrv OBJECT does not yet, because nobody has run
-# `terraform apply`. Until that apply lands, Django's patch is no longer inert
-# against ssmrv — it would harden it.
+# EMPTY AGAIN as of 2026-08-04, and that is the point of the mechanism rather
+# than a sign it was unnecessary. The Checkov hardening (CKV_K8S_40/38/31) moved
+# the provisioner and terraform/main.tf while live ssmrv still ran the old spec,
+# so for that window this held five paths and the patch was deliberately NOT
+# inert. `terraform apply` then closed it, the baseline below was re-captured
+# from the live object, and the divergence went to zero.
 #
-# This is an allowlist, not a suppression, and it is checked in BOTH directions
-# below: every path here must genuinely still diverge, and nothing outside it
-# may diverge at all. So it cannot rot into a blanket exemption — the moment the
-# apply lands, this test FAILS and tells you to empty the list. That is
-# deliberate: a stale allowlist is how a real regression gets waved through.
-PENDING_APPLY = {
-    'container.securityContext.runAsUser',
-    'pod.securityContext.runAsUser',
-    'pod.securityContext.fsGroup',
-    'pod.securityContext.seccompProfile',
-    'pod.automountServiceAccountToken',
-}
+# So the inertness claim is RESTORED: Django's patch against ssmrv is once again
+# a no-op. Leave this empty until the next intentional divergence.
+#
+# It is an allowlist, not a suppression, and the check below reads it in BOTH
+# directions: every path here must genuinely still diverge, and nothing outside
+# it may diverge at all. A path that stops diverging fails just as loudly as one
+# that appears — which is what makes it self-cleaning instead of rotting into a
+# blanket exemption.
+#
+# ONE HONEST LIMIT, learned on 2026-08-04: this compares against the COMMITTED
+# baseline file, not the live cluster. Applying to the cluster does NOT make
+# this test fail on its own — re-capturing the baseline is what does. Do both in
+# the same change, or the test will keep reporting a divergence that reality has
+# already closed.
+PENDING_APPLY = set()
 
 PASS = FAIL = 0
 
@@ -248,21 +252,22 @@ if diffs != PENDING_APPLY:
     for gone in sorted(PENDING_APPLY - diffs):
         print(f"          no longer diverges (applied? empty it): {gone}")
 
-# The divergence is one-directional ON PURPOSE: every path above must be the
-# patch HARDENING ssmrv, never weakening it. Option A of the handoff was chosen
-# precisely so the convergence goes upward, and this is that promise as an
-# assertion rather than a paragraph.
-print("\n=== the divergence hardens ssmrv, it does not weaken it ===")
-check("uid rises, not falls", emit_ctr['securityContext']['runAsUser'] >
-      live_ctr['securityContext']['runAsUser'], True)
-check("live ssmrv had NO seccomp profile", live_pod['securityContext'].get('seccompProfile'), None)
-check("emitted adds RuntimeDefault seccomp",
-      emit_pod['securityContext']['seccompProfile']['type'], 'RuntimeDefault')
-# Not "the field is absent and therefore defaults to true" — the API server
-# materialised it, so the live baseline states it outright. ssmrv is mounting a
-# real API credential into a pod that serves tenant HTML, today.
-check("live ssmrv DOES mount a SA token", live_pod['automountServiceAccountToken'], True)
-check("emitted disables the SA token", emit_pod['automountServiceAccountToken'], False)
+# These were "the divergence hardens ssmrv rather than weakening it" while the
+# apply was outstanding. Now that it has landed they assert the stronger thing:
+# LIVE ssmrv carries all three controls. Keeping them pointed at the baseline
+# (not at the emitted spec) is deliberate — it means a future re-capture that
+# picks up a WEAKENED cluster fails here, instead of silently redefining the
+# thing the rest of the file compares against.
+print("\n=== live ssmrv actually carries the hardening (baseline, not emitted) ===")
+check("live pod runs at the high uid", live_pod['securityContext']['runAsUser'], TENANT_RUN_AS_UID)
+check("live pod fsGroup tracks it", live_pod['securityContext']['fsGroup'], TENANT_RUN_AS_UID)
+check("live container runs at the high uid", live_ctr['securityContext']['runAsUser'], TENANT_RUN_AS_UID)
+check("live uid is above the host-collision range",
+      live_pod['securityContext']['runAsUser'] > 10000, True)
+check("live pod has RuntimeDefault seccomp",
+      live_pod['securityContext']['seccompProfile']['type'], 'RuntimeDefault')
+check("live pod mounts NO ServiceAccount token",
+      live_pod['automountServiceAccountToken'], False)
 
 # ---------------------------------------------------------------------------
 print("\n=== hardening present in its own right (not just 'matches baseline') ===")
