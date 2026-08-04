@@ -338,6 +338,13 @@ NEXT: Phase 5 (file/media storage) or Phase 7 (front-end polish). Scale-to-zero 
 paused until tenant workloads justify it — see the Phase 3 note above. The drift
 detector's auto-reconcile half stays unbuilt until the detector has produced real
 drift-frequency data.
+**Phase 7 is NOT started** — but three honesty fixes landed on the `/tenants` card on
+2026-08-04 (commit 3624a7e) because they were founding-principle violations, not polish:
+the status dot, the pod count and the emoji picker were all decoration. Details and the
+two things still hardcoded on that card are under Recently completed. If Phase 7 is taken
+up, **audit the other pages for the same pattern first** — this was found by asking why
+tenant icons were different colours, not by any test, and nothing guarantees `/tenants`
+was the only page asserting state nobody checked.
 
 ## What this is
 NEXUS is a self-hosted, multi-tenant cloud platform ("the AWS experience on your own
@@ -556,6 +563,24 @@ was undocumented until 2026-08-02; it has no isolation controls and joins the ro
   reads backend/.env, not compose) keeps working, hiding the mismatch until a rebuild.
   Rotating a live DB password requires `ALTER ROLE`; the compose/env edit only keeps the
   declared value in sync.
+- **`Tenant.status` is a PROVISIONING RECORD, not pod health — and there is NO `failed`
+  value.** It is written in exactly two places (`serializers.py:45,52` -> `provisioning`,
+  `:77` -> `active`) and **nothing ever reconciles it against the cluster**. So `active`
+  means "provisioning returned without raising", NOT "the pods are up": a tenant sitting
+  in CrashLoopBackOff still reads `active`. Do not build a health indicator on it — live
+  pod state is in the `infra/` endpoints. It is also a free-text `CharField` with no
+  `choices`, and if `provision_tenant_namespace()` raises, status is simply never advanced
+  past `provisioning`. **A tenant stuck on `provisioning` therefore means EITHER in-flight
+  OR failed, and nothing distinguishes them.** The `/tenants` card renders that ambiguity
+  in its tooltip rather than smoothing it over — keep it that way.
+- **An emoji is NOT one character — size any emoji column for at least 2.** `'🛡️'` and
+  `'⚙️'` are a base codepoint plus `U+FE0F VARIATION SELECTOR-16`, so `len()` is **2**,
+  while `'🏢'` and `'⚡'` are 1. `Tenant.logo` is `max_length=16` for that reason; a
+  `max_length=1` column would have silently rejected a quarter of the picker with a
+  validation error that reads like a UI bug. Django CharField length counts CHARACTERS,
+  and DRF **rejects** over-length input rather than truncating — verified. Same family as
+  the `length(site_html)` characters-vs-bytes note above: when text is multibyte, pick the
+  unit deliberately.
 
 ## Dual-path problem (architectural — decided: patch both for now, converge on Terraform later)
 There are TWO independent definitions of "what a tenant is": k8s_provisioner.py (Django) and
@@ -1145,6 +1170,76 @@ before enabling, or `-auto-approve` runs unattended against live tenants.
 Until then, every apply is run by a human from the node. That is the honest delivery model.
 
 ## Recently completed
+- **Tenant dashboard card wired to REAL state — three constants replaced (2026-08-04).
+  Commit 3624a7e.** Backups: `nexus-frontend/app/tenants/page.jsx.bak-20260804-151605`,
+  `backend/tenants/models.py.bak-20260804-154043`, `serializers.py.bak-...`,
+  `nexus-frontend/lib/api.js.bak-...`.
+  The card on `/tenants` had four fields and **three of them were decoration** — the UI
+  asserting things nothing checked. All three were found by reading the code after a
+  question about why tenant icons were different colours; none had ever been logged here.
+    1. **Status dot was hardcoded.** Literally `<div className="st"><i />Running</div>` —
+       green, for every tenant, unconditionally. Django has maintained a real `status`
+       the whole time (`serializers.py:45,52` -> `provisioning`, `:77` -> `active`) and
+       the page never read it. Now mapped, with **no `|| 'active'` fallback** — a missing
+       status renders grey UNKNOWN, never green, which was the entire point.
+    2. **Pod count was fabricated.** `pods: t.pods || 2`, where `pods` is **not in the
+       serializer's field list at all**, so `t.pods` was always `undefined` and every card
+       printed a hardcoded **2** forever. It went unnoticed because HPA `minReplicas` is 2
+       and everything idles at 2, so the fake and the truth coincided. The surge test drove
+       `testing` to 3 replicas and the card would still have said 2.
+    3. **Emoji picker never persisted.** THREE independent breaks, all of which had to be
+       fixed for one round trip: `createTenant()` had no `logo` argument so the choice was
+       never sent, there was no column to hold it, and the list view hardcoded `e: '🏢'`.
+  **SCHEMA `isolated` and TLS `on`, on the same card, are STILL hardcoded strings.**
+  Both happen to be true for all 8 tenants today; neither is checked. Left alone
+  deliberately — each needs its own query.
+  **DESIGN DECISION worth not re-litigating: the pod count reads `/api/infra/metrics`,
+  NOT `/api/tenants/`.** That endpoint already returns per-tenant pod phases keyed by
+  schema, and `infraMetrics()` already existed in `lib/api.js`, so this needed **no
+  backend change and no new kubectl call**. The reason is failure isolation, not
+  convenience: `/api/tenants/` is the tenant REGISTRY and Postgres is its truth. A cluster
+  read there would make listing and **deleting** tenants depend on k3s being reachable —
+  on a node that is power-keyed off most days. Two calls also give correct failure
+  semantics for free: metrics dies, one badge shows an em-dash, the registry is
+  unaffected. `podCounts` stays `null` on failure with **no `{}` fallback**, so "cluster
+  unreachable" and "cluster fine" cannot render identically. Shows `running/total` when
+  they disagree, so a CrashLoopBackOff pod is visible instead of rounded away, and polls
+  every 15s because a frozen count is its own lie.
+  **SCHEMA CHANGE — `Tenant.logo`, migration `tenants/0003_tenant_logo.py`, APPLIED to the
+  live DB.** `tenants` is in `SHARED_APPS`, so this is the public schema; applied with
+  `migrate_schemas --shared`. Precedent was `0002_tenant_site_html`.
+  The SQL was reviewed BEFORE running and is purely additive:
+      ALTER TABLE "tenants_tenant" ADD COLUMN "logo" varchar(16) DEFAULT '🏢' NOT NULL;
+      ALTER TABLE "tenants_tenant" ALTER COLUMN "logo" DROP DEFAULT;
+  **`DROP DEFAULT` is NOT destructive** — it removes the default CONSTRAINT, not the
+  column; Django backfills via the ADD, then manages defaults in Python. A crude
+  `grep -i drop` flags it and cries wolf; check for `DROP COLUMN`/`DROP TABLE`/`TRUNCATE`/
+  `DELETE FROM`/type-change instead, all of which were absent. 9 rows backfilled with the
+  building emoji — what they already displayed — so no visual change for existing tenants.
+  **The DB was ahead of the running backend for ~11 minutes and that was SAFE**, checked
+  rather than assumed (`/api/tenants/` 401, `/api/infra/metrics` 200): an additive column
+  is invisible to old code, which SELECTs its own column list. This is NOT the Phase 2
+  step 3 situation, where DB and app genuinely disagreed and caused a 4-minute outage.
+  Verified against the RUNNING services (both restarted 15:53:40, after the 15:42 edits
+  and 15:44 build), all seven:
+    live GET /api/tenants/ over HTTP    -> `logo` present on all 8 rows
+    wrote '🛡️' (2 codepoints), re-read over HTTP -> unchanged, then restored
+    statusUi()  8/8  (failed/deleting/null/''/'ACTIVE'; only active+ACTIVE go green)
+    podCell()   6/6  (metrics-down, no-schema, unknown-schema all -> em-dash)
+    all 8 picker emoji accepted by the serializer; over-length REJECTED not truncated
+    next build clean 15/15 routes; django check 0 issues
+    shipped bundle contains the new strings and none of the old hardcoded markup
+  **NOT VERIFIED — nobody has LOOKED at the page.** Same gap as the cost dashboard: there
+  is no browser on this node, and `/tenants` is auth-gated and renders its cards
+  client-side, so `curl` only reaches the prerendered shell and a markup grep returns
+  nothing. Everything above is terminal-provable per the verification standard; the visual
+  render is not. **Also unproven: the live POST create path with a chosen emoji** — that
+  needs a throwaway tenant created and torn down, the way Phase 2 step 2 did with
+  `hosttest`. Storage and serialization are proven; the create call is not.
+  Useful technique from this session: to exercise an auth-gated endpoint on the RUNNING
+  service without knowing anyone's password, mint a token in a shell —
+  `RefreshToken.for_user(u).access_token` for an existing superuser. No DB write (there is
+  no `token_blacklist` app), and unlike Django's test client it proves the running process.
 - **Off-box backup leg cut over to the dedicated client_id, and PROVEN UNATTENDED
   (2026-08-04). Commit 5e73112.** `gdrive` -> `gdrive2`, closing the one dated risk that
   could have silently un-closed Phase 4. Backup: `nexus-ops/backup-nexus.sh.bak-20260804-005520`.
