@@ -643,10 +643,27 @@ Terraform state — reconcile when it happens.
       refactor for the existing tenants, not a resize. Note the 409 handling is deliberately
       a NO-OP (no patch, no replace) so it can never fight Terraform's copies of the same
       object names.
-    - `package-lock.json` — untracked at repo root. **Still undecided as of 2026-08-03 and
-      deliberately left alone.** Decide whether the frontend's lockfile
-      belongs in git (it normally does) or whether this one is an artefact of a stray npm
-      run in the wrong directory. Check it is the file you think it is before adding.
+    - `package-lock.json` — **RESOLVED 2026-08-04. It was the stray, and it is deleted.**
+      The open question was whether the root file was the frontend's real lockfile or an
+      artefact of an npm run in the wrong directory. Answered by opening it rather than by
+      reasoning: 84 bytes, 6 lines, `"packages": {}` — zero entries — and there is no
+      `package.json` at the repo root at all. `npm` run from the root with no manifest
+      leaves exactly that. Dated Jul 13.
+      **The two files were never the same file.** `nexus-frontend/package-lock.json` is
+      the real one — 14169 bytes, 30 package entries — and has been TRACKED in git the
+      whole time, so the "does the frontend's lockfile belong in git" half of the question
+      was already answered yes and needed no action.
+      Guarded against recurrence at `.gitignore:31` with **`/package-lock.json`**.
+      **The leading slash is load-bearing and must not be dropped:** unanchored, the
+      pattern also matches `nexus-frontend/package-lock.json` and would start silently
+      ignoring changes to the frontend's real dependency pin — green over nothing, hard
+      rule #2. Proven in both directions rather than assumed: a recreated root lockfile is
+      ignored (`git check-ignore` -> `.gitignore:31`), while the frontend lockfile stays
+      un-ignored, stays tracked, and a real edit to it still shows as `M` in `git status`.
+      `/package.json` is deliberately NOT ignored — `npm install` with no manifest creates
+      only the lockfile, so that is the artefact actually seen here, and hiding a root
+      `package.json` (which would be someone's deliberate choice) would be the same
+      failure this file keeps running into.
 - **Off-box backup target is GOOGLE DRIVE, not R2 (changed 2026-08-02).** R2 was
   specced and written up first, then abandoned at the credential step: creating an R2
   bucket requires a Cloudflare account with a **payment method**, and none was
@@ -1344,9 +1361,11 @@ Until then, every apply is run by a human from the node. That is the honest deli
   one line each in infra/urls.py, lib/api.js, components/Nav.jsx (Orca renumbered 07 -> 08).
   Full design, the three models, the sourcing gotcha and all H1-H13 checkpoints are
   documented under STOPPED HERE — do not re-derive them.
-  **Deliberately EXCLUDED from that commit and still dirty:**
+  **Deliberately EXCLUDED from that commit** (both predated the session):
   `backend/tenants/k8s_provisioner.py` (171 insertions, unreviewed) and
-  `package-lock.json` (untracked). Both predate the session. See Known issues.
+  `package-lock.json` (untracked). **Both are since resolved — neither is dirty now:**
+  the provisioner was committed as 1cd1070 on 2026-08-03, and the root lockfile was
+  identified as a stray and deleted on 2026-08-04. See Known issues for both.
   Verified by (all six):
     django check                      -> 0 issues
     reverse('infra-cost')             -> /api/infra/cost, resolves to the view

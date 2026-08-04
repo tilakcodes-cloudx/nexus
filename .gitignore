@@ -11,6 +11,25 @@ node_modules/
 dist/
 build/
 
+# Stray root-level npm lockfile. There is no package.json at the repo root, so
+# running `npm` from here instead of from nexus-frontend/ leaves behind an empty
+# 84-byte package-lock.json containing only "packages": {}. One of these sat
+# untracked from 2026-07-13 to 2026-08-04, and the cost was not the file — it was
+# that nobody could tell at a glance whether it was junk or the frontend's real
+# lockfile, so it stayed undecided for weeks.
+#
+# The leading slash is load-bearing: it anchors this to the repo root ONLY.
+# nexus-frontend/package-lock.json is a real 14 KB lockfile, is committed on
+# purpose, and must keep being committed — an unanchored `package-lock.json`
+# here would start ignoring changes to it and silently drift the frontend's
+# dependency pin.
+#
+# Deliberately NOT ignoring /package.json: `npm install` with no manifest
+# creates only the lockfile, so that is the artefact actually seen here. A root
+# package.json would be someone's deliberate choice, and hiding it would be the
+# same green-over-nothing failure this file keeps running into.
+/package-lock.json
+
 # Env / secrets
 # .env.* catches timestamped backups (.env.bak-215401) that *.bak misses.
 .env
