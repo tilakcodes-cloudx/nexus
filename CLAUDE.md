@@ -1,11 +1,80 @@
 # NEXUS — Project Context for Claude Code
 
+## ⚠ CROSS-TENANT ISOLATION IS NOT ENFORCED RIGHT NOW (found 2026-08-04) — READ FIRST
+**Every NetworkPolicy in this cluster is currently inert. Any tenant can reach any other
+tenant's pods.** The objects are all present and correct; nothing enforces them. This is a
+LIVE SECURITY GAP, not a config error, and it is invisible to every check this project
+already has.
+
+**Do not trust the "yes, proven" column in the Isolation phase table below** — those
+denials were real when measured, and they are not true today.
+
+Proven by the simplest possible test, not inferred: a throwaway namespace carrying a
+textbook `podSelector: {} / policyTypes: [Ingress]` deny-all policy was reachable from
+`tenant-tilak` on **HTTP 200**. That policy has no room to be misconfigured. All eight
+tenants are likewise mutually reachable, on Service IPs AND on direct pod IPs.
+
+**Root cause: the policy chains are fully formed and completely ORPHANED.** From
+`sudo iptables-save -c`:
+
+| check | value |
+|---|---|
+| `FORWARD -> KUBE-ROUTER-FORWARD` jump | exists, **2,974 pkts / 5.4 MB** — traffic arrives |
+| rules inside `KUBE-ROUTER-FORWARD` | **0** — empty chain, packets fall straight through |
+| `-j KUBE-NWPLCY` jumps anywhere in the ruleset | **0** |
+| packet counters on all 10 `KUBE-NWPLCY-*` chains | **0** — never traversed |
+| `KUBE-POD-FW-*` per-pod chains | **0** — the dispatch/DROP layer does not exist |
+
+kube-router built the per-policy chains correctly (right pods, namespaces, ipsets) and
+hooked `FORWARD`, but never built the middle layer that dispatches into them. So every
+packet enters an empty chain, returns, and continues to `ACCEPT`. The
+`mark 0x20000 -> ACCEPT` rule in FORWARD sits at **0 packets**, confirming nothing is ever
+marked because no policy chain ever runs.
+
+**Ruled out by evidence, do NOT re-derive:** policies missing or malformed (all 8 present,
+specs correct); disabled by flag (real argv is exactly `/usr/local/bin/k3s server`,
+`k3s.service.env` is **0 bytes**, no `config.yaml`); controller not running or crashed
+(started 16:54:53, `v2.6.3-k3s1`, `NRestarts=0`, no panics, no error lines); `br_netfilter`
+unloaded (loaded, all three `bridge-nf-call-*` sysctls `1`); namespace-label drift
+(selectors resolve); Service-layer artefact (reproduces on direct pod IPs); recent kernel
+change (`7.0.0-28` predates the working 2026-08-03 probes); empty ipsets (**32** live rules
+reference `KUBE-SRC/DST-*`, and iptables validates `--match-set` at insert time, so the
+sets necessarily exist).
+
+**Asymmetry worth keeping:** `KUBE-ROUTER-INPUT` has **3** rules while
+`KUBE-ROUTER-FORWARD` and `KUBE-ROUTER-OUTPUT` have **0**. kube-router is PARTIALLY
+programmed, not wholly inert — this looks like a sync that completed for INPUT and silently
+did not for the pod/forward path, rather than a controller that never ran.
+
+**NOT DATED.** Nobody knows when this regressed. The 2026-08-03 probes recorded genuine
+exit-7 denials with controls, so it worked then. If a k3s restart fixes it, then **it
+recurs on boot** — and on a laptop that is power-keyed off daily (see the Known gotcha)
+that means isolation is intermittently absent and nothing announces it. Treat "a restart
+fixed it" as a symptom, not a resolution.
+
+**WHY NOTHING CAUGHT THIS, and the lesson:** every existing signal was green.
+`kubectl get netpol` lists 8. The drift detector compares Terraform to Kubernetes OBJECTS,
+and the objects are all correct — **an unenforced NetworkPolicy is structurally invisible
+to it.** The controller logged a clean start. Chain EXISTENCE was mistaken for enforcement,
+which is the same failure as the PodMonitor note below and hard rule #2. **Only a
+settled-pod probe detects this.** That probe should become periodic; nothing else can see it.
+
+**Fix not attempted.** The likely move is forcing a full resync by restarting k3s, but on
+a single-node cluster that restarts the control plane and every tenant pod — a
+platform-wide event that needs a human decision, not a side effect of a diagnosis.
+Diagnostic dump kept out of git (scratchpad, 536 lines); re-create with
+`sudo iptables-save -c`. `ipset` is NOT installed on this box — k3s bundles one at
+`/var/lib/rancher/k3s/data/current/bin/ipset` (needs sudo for the netlink call).
+
 ## STOPPED HERE (2026-08-03)
-**Phases 1 and 6 are CLOSED.** Phase 6 is done in both halves:
+**Phase 1 is CLOSED. Phase 6's CI half is CLOSED; its ISOLATION half is CURRENTLY NOT
+ENFORCED — see the warning above before reading the rest of this section.**
 - **Isolation:** all EIGHT tenants (ssmrv, demo2, tilak, chaitanya, testing, jb, rahul,
   helpinghearts) carry a NetworkPolicy AND a ResourceQuota, all probe-verified on both
   sides — reachable through Traefik (200) and denied cross-tenant. Details: "Isolation
-  phase" below.
+  phase" below. **The OBJECTS are still all present and correct. What changed on
+  2026-08-04 is that nothing enforces them** — the verified denials above are no longer
+  true in the live cluster.
   **This IS now self-maintaining, as of 2026-08-03 (commit 1cd1070).** The Django
   provisioning path emits both controls itself, so a tenant created through the UI arrives
   isolated instead of waiting for a human to edit terraform.tfvars. `helpinghearts` is the
@@ -35,10 +104,19 @@ Still open, low priority — known and accepted, none of them block Phase 2:
   and the pods stay healthy, only the match stops matching. Re-run the reachability probe
   after any Traefik chart upgrade; a more stable selector is worth doing.
 - **Dual-path risk on ssmrv.** Redeploying ssmrv through the Django/platform UI re-wedges
-  it — `k8s_provisioner.py` adds an `ssmrv-app` nginx:alpine container that cannot run
-  under the Terraform pod securityContext (runAsUser 101) and CrashLoopBackOffs.
+  it — the provisioner IN THE RUNNING PROCESS still emits an nginx:alpine container that
+  cannot run under the Terraform pod securityContext (**runAsUser 10101 since 2026-08-04**,
+  was 101) and CrashLoopBackOffs.
   **ssmrv must be redeployed via Terraform only** until the convergence phase. Same trap
   applies to any tenant later imported into `var.tenants`.
+  **Two things changed the SHAPE of this trap without removing it, so read it carefully:**
+  Terraform's container was renamed to `ssmrv-app` (commit a329373) so the names now MATCH
+  — a patch therefore REPLACES the container in place instead of ADDING a second one. That
+  removes the two-containers-fighting-for-8080 failure and leaves a simpler one: the
+  replacement container is a weaker, wrong-port image. And the hardened provisioner
+  (7e9a332, plus the uid/seccomp/SA-token work in d9516a3) is **committed but NOT LOADED**
+  — the backend has deliberately not been restarted. So the danger is from the OLD code
+  still in memory, and it persists exactly until that restart happens.
 - **Surge `ok:false` branch unexercised.** The "Job created, zero pods admitted" path in
   backend/infra/views.py is written but never triggered — forcing it needs a namespace
   filled to its 15-pod ceiling first.
@@ -952,9 +1030,15 @@ Terraform state — reconcile when it happens.
 5. File/media storage — writable per-tenant volume (also solves large media like videos).
 6. Isolation + CI/CD security gates — NetworkPolicy+quotas for all tenants (canary on demo2
    first), verify SAST/SCA/IaC scanning fail builds on findings.
-   Scope: **DONE 2026-08-02, both halves.** Isolation: all eight tenants have both
-   controls, codified in Terraform and probe-verified (see "Isolation phase" below).
-   CI/CD gates: proven to fail a build on a real finding (see "CI security gates" below).
+   Scope: **RE-OPENED 2026-08-04 on the isolation half.** The CI/CD half stands: proven to
+   fail a build on a real finding (see "CI security gates" below).
+   Isolation: all eight tenants have both controls, codified in Terraform and
+   probe-verified (see "Isolation phase" below) — **but as of 2026-08-04 none of the
+   NetworkPolicies are ENFORCED, so the isolation this phase delivered is not in effect.**
+   The objects are correct; the iptables dispatch layer that would apply them does not
+   exist. Full diagnosis at the top of this file. **This phase cannot be called closed
+   again until a settled-pod probe passes on a cluster that has been rebooted since** —
+   the failure may well recur on boot, which is exactly what "done" must survive.
    RISK — Traefik selector stability: the NetworkPolicy Traefik exception matches label
    `app.kubernetes.io/name=traefik`, which is Helm-assigned (chart traefik-40.1.3). A Helm
    upgrade that relabels Traefik would silently 502 every tenant carrying this policy —
@@ -980,6 +1064,13 @@ exact command that confirms it works (kubectl get, curl, psql \dn, etc.). A phas
 verified, not when it looks done.
 
 ## Isolation phase — ROLLOUT COMPLETE (2026-08-02, roster updated 2026-08-03)
+> **⚠ THE "yes, proven" COLUMN BELOW DESCRIBES OBJECTS, NOT BEHAVIOUR, AS OF 2026-08-04.**
+> Every NetworkPolicy here still EXISTS and its spec is still correct — and NONE of them
+> are enforced. Cross-tenant traffic is currently allowed everywhere. The denials recorded
+> in this section were genuine when measured and are NOT true today. See the warning at
+> the top of this file for the root cause (orphaned iptables chains) and the evidence.
+> **Re-run the settled-pod probes before believing any row in this table.**
+
 NetworkPolicy + ResourceQuota are live on every tenant. Exact state as of 2026-08-03:
 
 | tenant        | NetworkPolicy | ResourceQuota | codified in Terraform |
@@ -1170,6 +1261,58 @@ before enabling, or `-auto-approve` runs unattended against live tenants.
 Until then, every apply is run by a human from the node. That is the honest delivery model.
 
 ## Recently completed
+- **Tenant pods hardened to a high uid, no SA token, RuntimeDefault seccomp — APPLIED TO
+  LIVE ssmrv (2026-08-04). Commits d9516a3 (code) and 0ef8166 (apply + baseline).**
+  Backups: `backend/tenants/k8s_provisioner.py.bak-20260804-212642`,
+  `terraform/main.tf.bak-...`, `nexus-ops/test-provisioner-spec.py.bak-...`,
+  `nexus-ops/ssmrv-handoff-baseline/deploy.yaml.bak-20260804-215100`,
+  `terraform/nexus.tfstate.bak-20260804-214246-prehardening` (11 resources).
+  Closes the last three Checkov findings on the rendered tenant manifests:
+  **87 passed / 3 failed -> 90 passed / 0 failed.** CKV_K8S_40 (uid under the
+  host-collision range), CKV_K8S_38 (SA token), CKV_K8S_31 (seccomp). `terraform/` stays
+  **30/0**, so CI is unaffected.
+  **`TENANT_RUN_AS_UID = 10101`, and fsGroup MUST track it.** The tmpfs emptyDirs are the
+  only writable paths under a sealed rootfs and Kubernetes group-owns them to fsGroup.
+  Raising one without the other makes /tmp unwritable and nginx dies with
+  `[emerg] mkdir() "/tmp/proxy_temp" failed (13: Permission denied)` — the 2026-07-30
+  nginx:alpine wedge signature. **Proven by a deliberate CONTROL run that reproduced that
+  exact error**, so the passing case is a real negative. Verified before writing any code
+  by running the digest-pinned image at uid 10101 with sealed rootfs, cap-drop ALL and
+  tmpfs mounted root:10101 mode 0770 -> serves 200.
+  **Seccomp uses the `seccompProfile` FIELD, never the
+  `seccomp.security.alpha.kubernetes.io/pod` annotation.** Checkov 3.3.8 accepts the
+  annotation, but Kubernetes REMOVED it in 1.25 and now ignores it — it would turn the
+  check green over a control that does not exist. Same trap family as hard rule #2.
+  **terraform/main.tf section 4 moved in the SAME commit and that was not optional** — it
+  declares `run_as_user` for ssmrv, so changing only the provisioner would have left
+  Terraform reverting Django's patch on every apply, the two paths fighting over one field.
+  Applied from a saved plan per hard rule #3, reviewed leaf-by-leaf from
+  `terraform show -json` first: 1 resource, action `update`, `replace_paths` empty, no
+  create/delete anywhere, exactly 5 changed leaves. Image, container_port,
+  read_only_root_filesystem and replicas proven UNCHANGED, so this carried none of the
+  port-move ordering hazard. A second apply correctly refused with `Saved plan is stale`.
+  Verified at RUNTIME, not from the spec — this is the part that matters:
+    `id` in the container            -> uid=10101
+    /var/run/secrets/.../serviceaccount -> No such file or directory
+    /proc/1/status                   -> `Seccomp: 2` (filter mode), 1 filter
+    touch /etc/probe (control)       -> Read-only file system
+    /tmp/nginx.pid owned 10101:10101 -> the fsGroup coupling working
+  Drift detector CLEAN after (signal1 CLEAN, signal2 exit=0 "No changes"), on both
+  `check_drift` and the live endpoint. Spec test 60/60, 8/8 tenants 200.
+  **DOWNTIME WAS NOT ZERO — measured, not assumed, and this is a PLATFORM property worth
+  keeping.** A 7Hz probe through Traefik across the rollout: **710 samples, 3 failures
+  (0.42%)** — one 502 and two connection failures, all inside the 33s rollout, 500 clean
+  samples after. Each was isolated between 200s, so sub-second rather than a window.
+  Cause is pod TERMINATION, not startup: `terminationGracePeriodSeconds: 30` with **no
+  preStop hook**, so endpoint removal races container shutdown and Traefik briefly forwards
+  to a pod that has stopped accepting connections. `maxUnavailable` rounds to 0 and did its
+  job; it cannot cover the endpoint-propagation gap. **This is NOT specific to this change
+  — no tenant has a preStop hook, so EVERY pod roll behaves this way, including an ordinary
+  UI site-HTML edit.** A ~5s preStop sleep would close it.
+  **A limit was found in the test's own mechanism and is recorded in the file:**
+  `test-provisioner-spec.py` compares against the COMMITTED baseline, not the cluster, so
+  applying alone does NOT make its `PENDING_APPLY` allowlist fail — re-capturing the
+  baseline is what does. Do both in the same change.
 - **Tenant dashboard card wired to REAL state — three constants replaced (2026-08-04).
   Commit 3624a7e.** Backups: `nexus-frontend/app/tenants/page.jsx.bak-20260804-151605`,
   `backend/tenants/models.py.bak-20260804-154043`, `serializers.py.bak-...`,
@@ -1622,8 +1765,12 @@ Until then, every apply is run by a human from the node. That is the honest deli
   Platform sanity after rotation: tilak/ssmrv/demo2 all 200 via Traefik, frontend 200.
 - **ssmrv hardened to clear the IaC gate (2026-08-02).** Its container now runs with a
   read-only root filesystem, `imagePullPolicy: Always`, and a digest-pinned image, with
-  16Mi memory-backed emptyDirs at /tmp and /var/cache/nginx. Note for future edits: the
-  pod-level `securityContext` (runAsUser 101) plus a sealed rootfs means any container
+  16Mi memory-backed emptyDirs at /tmp and /var/cache/nginx.
+  **SUPERSEDED 2026-08-04: the uid is now 10101, not 101** (CKV_K8S_40), and the pod also
+  carries a RuntimeDefault seccomp profile and mounts no ServiceAccount token. The rule
+  below still holds — only the number changed. See the 2026-08-04 hardening entry above.
+  Note for future edits: the
+  pod-level `securityContext` (runAsUser 101 at the time) plus a sealed rootfs means any container
   added to this deployment must be unprivileged AND must not write outside those two
   paths. Details and rationale under "CI security gates".
   Verified by:
