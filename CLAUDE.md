@@ -699,9 +699,24 @@ Terraform state — reconcile when it happens.
       removed, a short upload could satisfy the file-count check on the strength of a
       warning line. This mattered more while the shared client_id was in use, but the gate
       must keep the redirect regardless.
-    - Note `nexus-ops/GDRIVE-SETUP.md` still describes the pre-cutover world in places
-      (`gdrive:` in its verification commands, a `>= 3 files` assertion). The script and
-      this file are correct; that doc has not been swept.
+    - `nexus-ops/GDRIVE-SETUP.md` was SWEPT 2026-08-04 and now documents gdrive2, the
+      4-file backup set, both remotes' config shape (secrets redacted), the step-8
+      procedure with its "verify `[gdrive2]` survived" check, and the skip-not-fail gap
+      below. Backup: `GDRIVE-SETUP.md.bak-20260804-*`.
+    - **A GAP FOUND WHILE SWEEPING THAT DOC — a missing remote does NOT fail the run.**
+      backup-nexus.sh's off-box block is `if <remote configured>; then ... else log
+      SKIPPED; fi`. A revoked *token* fails loudly (`rclone copy` errors -> `fail`), but a
+      remote that is absent, renamed, or typo'd in `RCLONE_REMOTE` takes the else branch:
+      it logs `off-box: SKIPPED` and `THIS BACKUP EXISTS ONLY ON THIS DISK`, writes
+      `offbox: NOT CONFIGURED — local only` to the manifest, and **exits 0 with `.ok`
+      written**. So the run counts as a success, the timer stays green, and the OnFailure
+      handler never fires. **This is live right now and matters for step 8**, which
+      involves editing rclone.conf: a slip that removes `[gdrive2]` instead of `[gdrive]`
+      silently downgrades every future run to local-only. The script is loud in the
+      journal, so this is not silent-silent — but nothing FAILS, and the journal is the
+      thing nobody watches succeed. **Verify by grepping the manifest's `offbox:` line,
+      never by the exit code.** NOT changed as part of the doc sweep: turning a skip into
+      a failure is a behaviour change to the backup path and deserves its own decision.
 - **BACKUP SET is FOUR files as of 2026-08-03, not three.** `nexus.tfstate` was added in
   commit 3fcdab0. It was an unrelated exposure found while scoping the drift detector:
   `*.tfstate` is gitignored and was in no backup set, so it existed in exactly one place
@@ -1141,9 +1156,27 @@ Until then, every apply is run by a human from the node. That is the honest deli
       in `nexus-backup.service`'s journal, so systemd has never had cause to invoke it; the
       23:38:49 run was a manual `systemctl start`, which exercises the handler but NOT the
       wiring. The first real failure is still the test.
-    - Stale text worth fixing on the next pass: the handler lists "rclone shared client_id
-      retired" FIRST among likely causes. After this migration that is no longer the
-      leading suspect — token expiry or revocation on the new client is.
+    - **Stale cause list FIXED 2026-08-04** (backup:
+      `nexus-backup-failure.service.bak-20260804-*`). It led with "rclone shared client_id
+      retired", which after the migration is no longer the leading suspect. Now leads with
+      token expiry/revocation on gdrive2, and carries an inverted note: if the retirement
+      NOTICE appears AT ALL, something has fallen back to the old remote — check
+      `RCLONE_REMOTE` and backup-nexus.sh:55.
+      Verified the way the drift handler's defect taught us to: the ExecStart payload was
+      extracted and RUN, rendering all 27 lines with no stray backslashes at exit 0, and
+      each of the three `investigate:` commands was executed and returns real data.
+      `systemd-analyze verify` is clean, with **no "Ignoring unknown escape sequences"** —
+      the exact warning that exposed the `\&\&` defect in 103696e.
+    - **THE INSTALLED COPY IS NOW STALE — needs a human with sudo.** The repo file is
+      fixed; `/etc/systemd/system/nexus-backup-failure.service` still holds the old cause
+      list. They were byte-identical before this edit and now differ. Same trap the drift
+      handler sat in: a fixed repo file is not a fixed alert.
+          sudo cp /home/orcab/nexus/nexus-ops/nexus-backup-failure.service \
+                  /etc/systemd/system/nexus-backup-failure.service
+          sudo systemctl daemon-reload
+          sudo systemctl start nexus-backup-failure.service   # re-prove output
+          diff /home/orcab/nexus/nexus-ops/nexus-backup-failure.service \
+               /etc/systemd/system/nexus-backup-failure.service   # expect no output
 - **Drift detector INSTALLED, and its first unattended run PROVEN (2026-08-03).** Units
   copied to `/etc/systemd/system/` and `nexus-drift.timer` enabled at 22:54; backend
   restarted 22:55:10 (after `drift.py`'s 21:57:34 mtime, so the new code is genuinely in

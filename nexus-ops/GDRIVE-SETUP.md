@@ -1,8 +1,16 @@
 # Off-box backup target — Google Drive
 
-**Status: CONFIGURED AND WORKING as of 2026-08-02.**
-Remote `gdrive`, scope `drive.file`. Proven by a real run: three files uploaded,
-sizes and sha256 verified identical to the local copies.
+**Status: CONFIGURED AND WORKING. Remote is `gdrive2` as of 2026-08-04.**
+Scope `drive.file`, on a **dedicated OAuth client_id**. Proven by a real
+unattended timer run (`20260804-080929Z`): **four** files uploaded, exit 0, and
+zero client_id-retirement notices.
+
+Two things changed after the original 2026-08-02 setup, and both are easy to trip
+over when reading older notes:
+- **The remote is `gdrive2`, not `gdrive`** — the client_id migration, below.
+  `[gdrive]` still exists in rclone.conf on purpose, pending cleanup ~2026-08-18.
+- **A run is FOUR files, not three** — `nexus.tfstate` joined the backup set on
+  2026-08-03 (commit 3fcdab0) and `EXPECT_FILES` went 3 -> 4 in the same change.
 
 ---
 
@@ -24,72 +32,126 @@ needs only a remote-name change (see "Retargeting" below).
 
 ## Current configuration
 
+Both remotes are present. **`gdrive2` is the live one**; `[gdrive]` is retained
+only until retention rolls past its last upload (see "client_id migration").
+
 ```
-[gdrive]
-type       = drive
-scope      = drive.file
-team_drive =
+[gdrive]                          [gdrive2]        <- LIVE
+type          = drive             type          = drive
+scope         = drive.file        scope         = drive.file
+token         = <redacted>        token         = <redacted>
+team_drive    =                   client_id     = <redacted>   <- dedicated
+                                  client_secret = <redacted>
+                                  team_drive    =
 ```
 
-`~/.config/rclone/rclone.conf`, mode `600`.
+`~/.config/rclone/rclone.conf`, mode `600`. The `client_id`/`client_secret` pair
+is what distinguishes the two — `[gdrive]` has neither, so it falls back to
+rclone's shared (retiring) client. **Secrets live only in that 0600 file and are
+deliberately not reproduced here.**
 
 **`drive.file` scope is deliberate and narrower than full `drive` access.** rclone
 can only see and touch files it created itself. Consequences to know:
 
-- `rclone lsd gdrive:` returns **nothing** at top level. **This is correct, not a
+- `rclone lsd gdrive2:` returns **nothing** at top level. **This is correct, not a
   failure.** Do not widen the scope to "fix" it.
-- `rclone ls gdrive:nexus-backups/` works fine, because rclone created that folder.
+- `rclone ls gdrive2:nexus-backups/` works fine, because rclone created that folder.
 - If the OAuth grant is ever revoked, the backup's off-box leg fails loudly (the
   script `fail`s the run) rather than silently skipping.
+- **Each remote sees only ITS OWN uploads.** `gdrive2` cannot read anything
+  `gdrive` uploaded before the cutover, and vice versa. This is the single reason
+  `[gdrive]` cannot simply be deleted today — see the migration section.
+
+**One gap this scope does NOT cover, worth knowing.** If the configured remote is
+missing from rclone.conf entirely — deleted, renamed, or a typo in `RCLONE_REMOTE`
+— the script does **not** fail. It logs `off-box: SKIPPED` and
+`THIS BACKUP EXISTS ONLY ON THIS DISK`, writes `offbox: NOT CONFIGURED — local
+only` into the manifest, and **exits 0 with the `.ok` marker written**. So the
+run counts as a success and the OnFailure handler never fires. A revoked *token*
+fails loudly; a missing *remote* does not. Grep the manifest, not the exit code:
+
+```
+grep offbox ~/nexus-backups/$(ls -1 ~/nexus-backups | tail -1)/MANIFEST.txt
+```
 
 ---
 
-## ⚠ Known follow-up: the shared client_id is being retired
+## client_id migration — DONE 2026-08-04 (commit 5e73112), one step pending
 
-Every call prints:
+The original setup used rclone's **shared** Google Drive client_id, which Google
+is retiring **during 2026**. Every call printed a NOTICE saying so, and when it
+went the off-box leg would have started failing. That was the one item able to
+silently un-close an otherwise-proven Phase 4, so it was migrated.
+
+The off-box leg now runs on a **dedicated OAuth client_id** via remote `gdrive2`
+— same Drive account, same `drive.file` scope. The script diff was **one word**:
+`RCLONE_REMOTE="${RCLONE_REMOTE:-gdrive2}"` (backup-nexus.sh:55).
+
+**Steps 1-7, done and proven:**
+1. Google Cloud Console → new project → Drive API enabled
+2. **OAuth client ID** (Desktop app) created
+3. `gdrive2` built as a **PARALLEL** remote — `[gdrive]` was never edited in
+   place, so rollback never depended on an undo
+4. `[gdrive]` proven untouched by diff (only drift: an `access_token` rclone
+   refreshed during the 00:13 run, an hour before gdrive2 existed;
+   `refresh_token`, `type`, `scope`, `team_drive` all unchanged)
+5. Round-trip integrity on gdrive2 — 4 KB random written, read back with
+   `rclone cat`, sha256 matched, then purged and confirmed gone
+6. A **full** backup run via `RCLONE_REMOTE=gdrive2` env override with the script
+   untouched (`20260804-005335Z`, 4/4 files off-box, `.ok` written, exit 0)
+7. Default flipped in the script and committed
+
+**Step 8 — PENDING until ~2026-08-18: remove `[gdrive]` and revoke its token.**
 
 ```
-NOTICE: gdrive: This remote uses rclone's shared Google Drive client_id, which is
-being retired and will stop working during 2026. Create your own client_id to
-avoid interruption: https://rclone.org/drive/#making-your-own-client-id
+rclone config delete gdrive     # then revoke at myaccount.google.com/permissions
 ```
 
-**Accepted for now. Not urgent, but it has a deadline.** When the shared client_id
-is withdrawn, the off-box copy starts failing — loudly: `rclone copy` errors, the
-script `fail`s, the `.ok` marker is not written, and the systemd unit goes to
-`failed`. It will not quietly stop backing up.
+**Do NOT do this early.** Under `drive.file` each remote sees only files it
+created, so `gdrive2` cannot read `gdrive`'s uploads — deleting `[gdrive]` now
+would orphan every still-in-retention backup taken before the cutover. The last
+`gdrive` upload was `20260804-001359Z`; 14-day retention rolls past it around
+**2026-08-18**, and only then is it safe.
 
-Fix, when convenient:
-1. Google Cloud Console → new project → enable the Drive API
-2. Create an **OAuth client ID** (Desktop app)
-3. `rclone config` → edit the `gdrive` remote → set `client_id` and `client_secret`
-4. Re-authorise; confirm the NOTICE is gone and `rclone ls gdrive:nexus-backups/`
-   still lists prior runs
+When doing it, **verify `[gdrive2]` survived** — a typo that removes the live
+remote does not fail any backup, it silently downgrades every future run to
+local-only (see the gap noted above):
 
-Operational detail worth keeping: **that NOTICE goes to stderr**, verified
-empirically. The script's file-count gate (`rclone ls ... | wc -l`) redirects
-`2>/dev/null` precisely so the warning cannot be counted as a file. If that
-redirect is ever removed, a short upload could satisfy the `>= 3` check on the
-strength of a warning line.
+```
+rclone listremotes                                    # expect gdrive2: still present
+sudo systemctl start nexus-backup.service             # then check the manifest:
+grep offbox ~/nexus-backups/$(ls -1 ~/nexus-backups | tail -1)/MANIFEST.txt
+```
+
+**Rollback** is one word — set the default back, or `RCLONE_REMOTE=gdrive` in the
+environment. Both verified to resolve correctly (while `[gdrive]` still exists).
+
+Operational detail worth keeping even though the NOTICE is gone: **it went to
+stderr**, verified empirically. The script's file-count gate
+(`rclone ls ... | wc -l`) redirects `2>/dev/null` precisely so a warning cannot be
+counted as a file. **Keep that redirect** — it now guards against any future
+stderr chatter, not just the retirement notice.
 
 ---
 
 ## Verifying it still works
 
 ```
-~/.local/bin/rclone listremotes                    # expect: gdrive:
-~/.local/bin/rclone ls gdrive:nexus-backups/       # expect: 3 files per run dir
+~/.local/bin/rclone listremotes                    # expect: gdrive: and gdrive2:
+~/.local/bin/rclone ls gdrive2:nexus-backups/      # expect: 4 files per run dir
 ```
 
 Check the newest run made it off-box:
 ```
 TS=$(ls -1 ~/nexus-backups | tail -1)
-grep offbox ~/nexus-backups/$TS/MANIFEST.txt       # expect: gdrive:nexus-backups/<TS>/ (3 files)
+grep offbox ~/nexus-backups/$TS/MANIFEST.txt       # expect: gdrive2:nexus-backups/<TS>/ (4 files)
 ```
+**This grep is the real check, not the exit code** — a missing remote skips the
+off-box leg without failing the run, and only the manifest records that.
 
 Byte-level confirmation, not just size:
 ```
-~/.local/bin/rclone cat gdrive:nexus-backups/$TS/nexus_core-$TS.dump | sha256sum
+~/.local/bin/rclone cat gdrive2:nexus-backups/$TS/nexus_core-$TS.dump | sha256sum
 grep "\.dump" ~/nexus-backups/$TS/MANIFEST.txt
 ```
 The two hashes must match. They did on 2026-08-02 (`9e2f94f9ccbeb35d…`), with a
@@ -106,11 +168,17 @@ region flag anywhere in the script. To move to R2, S3, Backblaze, a USB mount, o
 anything else rclone supports:
 
 1. `rclone config` — create the remote
-2. Set `RCLONE_REMOTE` (default `gdrive`) and `RCLONE_PATH` (default
+2. Set `RCLONE_REMOTE` (default `gdrive2`) and `RCLONE_PATH` (default
    `nexus-backups`) at the top of the script, or override them in the environment
 
-The `>= 3 files landed` assertion and the manifest re-push work identically on any
-backend.
+The `EXPECT_FILES` assertion (currently **4**) and the manifest re-push work
+identically on any backend. **If the backup set ever gains a fifth file, raise
+`EXPECT_FILES` in the same commit** — leaving it low lets a run that silently
+dropped a file still pass.
+
+The gdrive -> gdrive2 cutover is itself the worked example: env-override proof
+first, then a one-word default change, with the old remote left intact for
+rollback.
 
 ---
 
@@ -124,9 +192,13 @@ this needs either a manual clear-out or an `rclone delete --min-age 14d` step. A
 known difference rather than a problem. If it ever matters:
 
 ```
-~/.local/bin/rclone delete --min-age 14d gdrive:nexus-backups/
-~/.local/bin/rclone rmdirs --leave-root gdrive:nexus-backups/
+~/.local/bin/rclone delete --min-age 14d gdrive2:nexus-backups/
+~/.local/bin/rclone rmdirs --leave-root gdrive2:nexus-backups/
 ```
+
+Note this only ever reaches `gdrive2`'s own uploads. Pre-cutover runs sit under
+`[gdrive]` and are invisible to `gdrive2`; they go away with step 8 of the
+migration, when that remote and its token are removed.
 
 Deliberately **not** in the automated script: a job that deletes remote data is a
 job that can delete the wrong remote data, and the whole point of the off-box copy

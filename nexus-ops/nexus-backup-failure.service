@@ -40,8 +40,13 @@ echo ""; \
 echo "a run WITHOUT a .ok marker is a failed run - do not count it as a backup."; \
 echo ""; \
 echo "likely causes, in the order they actually happen here:"; \
-echo "  - rclone shared client_id retired (it is being retired during 2026)"; \
-echo "  - Google Drive token expired or revoked"; \
+echo "  - Google Drive OAuth token expired or revoked (remote gdrive2)"; \
 echo "  - EXPECT_FILES gate: the file count changed but the gate was not raised"; \
 echo "  - docker/postgres down, so pg_dump could not run"; \
-echo "  - disk full under /home/orcab/nexus-backups"'
+echo "  - disk full under /home/orcab/nexus-backups"; \
+echo ""; \
+echo "NOT a likely cause since 2026-08-04: rclone shared client_id retirement."; \
+echo "The off-box leg moved to remote gdrive2 on a DEDICATED client_id, so the"; \
+echo "2026 retirement no longer applies. If you see the retirement NOTICE at"; \
+echo "all, something has fallen back to the old gdrive remote — check"; \
+echo "RCLONE_REMOTE in the environment and at backup-nexus.sh:55."'
