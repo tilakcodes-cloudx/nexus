@@ -414,10 +414,76 @@ Deployment, Service, HPA and Ingress can all be re-imported.
 - **Namespace management for all eight tenants.** Its own change: eight imports, seven
   live label rewrites. Benefits from ssmrv having gone first.
 - **Rolling the hardened provisioner across the other seven.** Step 1 makes it possible;
-  actually redeploying seven live tenants is a separate, staged decision.
+  actually redeploying seven live tenants is a separate, staged decision. **It carries an
+  ordering hazard that must be designed around — see below.**
 - **Auto-reconcile in the drift detector.** Still waiting on drift-frequency data.
+
+---
+
+## ORDERING HAZARD — the port move causes a HARD OUTAGE on a live redeploy
+
+Found 2026-08-04 while checking what a backend restart would arm. It applies to the SEVEN
+Django-owned tenants, **not** to ssmrv and **not** to brand-new tenants.
+
+**Container names split the seven from ssmrv, and that is what makes this a live issue:**
+
+| tenant | live container | live image | live port |
+|---|---|---|---|
+| ssmrv | `app` | nginx-unprivileged | 8080 |
+| the other 7 | `<t>-app` | `nginx:alpine` | 80 |
+
+The hardened provisioner emits `<t>-app`, so for the seven the name **matches** and a
+strategic-merge patch lands **in place** — image, port, securityContext, volumes and
+memory limit all update on the existing container. That is the intended hardening. The
+hazard is the ORDER in which it reaches the cluster.
+
+`provision_tenant_namespace()` patches the **Deployment (section 2), then the Service
+(section 3), with no wait between them.** The Deployment patch returns as soon as the API
+server accepts it — long before any pod rolls. So:
+
+    t+0ms    Deployment patched  -> rollout STARTS, every running pod still listens on :80
+    t+~10ms  Service patched     -> targetPort 80 -> 8080
+    …        every endpoint now points at :8080 on pods that are listening on :80
+             -> connection refused -> the tenant is DOWN
+    t+~7s    first new pod passes readiness on :8080 -> traffic resumes
+
+**This is a multi-second HARD OUTAGE, not a blip**, and it fires from an ordinary UI
+redeploy — someone editing their site HTML, with no reason to think they are touching
+infrastructure. Cold start was measured at **7.16 s** (Phase 3), and that is the floor,
+not the estimate.
+
+Reversing the order is strictly WORSE: patching the Service first takes every pod out of
+service immediately, with the rollout not yet started.
+
+**Mitigating factor, worth knowing but not worth relying on:** the nginx-unprivileged
+layer is already resident on this node because ssmrv runs it, so `imagePullPolicy: Always`
+costs a registry HEAD rather than a download. On a fresh node it would be a real pull and
+the window would be longer.
+
+**The fix is to take the rollout OUT of the request path.** A management command that,
+per tenant, patches the Deployment → **waits for `rollout status`** → then patches the
+Service, has no window at all: the Service only moves to 8080 once pods are serving on
+8080. That also gives a natural per-tenant stop point. Do NOT solve it by adding a
+blocking rollout-wait inside `provision_tenant_namespace()` — that runs inside an HTTP
+request and would hold a worker for the length of a rollout.
+
+**Consequences for the steps above:**
+
+1. **"Rehearse on a throwaway tenant" is a REQUIREMENT, not a nicety.** A throwaway
+   tenant has nothing serving, so it exercises the new spec with no window to observe —
+   which means the rehearsal proves the SPEC works and proves nothing about the ROLLOUT.
+   Both need testing, and only the second one needs a maintenance window.
+2. **The deferred backend restart is deferred for a BROADER reason than step 1 recorded.**
+   It arms this rollout across seven live tenants, not just the ssmrv second-container
+   wedge. Restarting after step 2 makes ssmrv safe; **the seven stay armed until their
+   rollout is planned properly.**
 
 ## CHANGE LOG
 
 - **2026-08-04** — Document created. Option A chosen. Step 0 executed; steps 1-6 not
   started. Findings 1-5 measured before any change.
+- **2026-08-04** — Step 1 executed (commit 7e9a332), 46/46, no cluster contact and no
+  backend restart. Two test-design traps recorded (post- vs pre-admission equality;
+  Kubernetes quantity normalisation).
+- **2026-08-04** — ORDERING HAZARD recorded. Found by asking what a backend restart would
+  arm, not by any test. Step 2 is still the next action; nothing about it changes.
