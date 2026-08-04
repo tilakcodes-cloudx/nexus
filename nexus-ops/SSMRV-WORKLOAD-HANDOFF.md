@@ -206,6 +206,76 @@ Three things that MUST land in the same edit:
 Verify with no cluster contact: render the provisioner's Deployment body to YAML and
 diff it against `ssmrv-handoff-baseline/deploy.yaml`.
 
+### Step 1 RESULT — executed 2026-08-04 20:06, 46/46
+
+Backup: `backend/tenants/k8s_provisioner.py.bak-20260804-200453`.
+
+`build_tenant_deployment()` and `build_tenant_service()` were extracted as PURE
+functions — they construct and return the object and talk to nothing. That is what
+makes the emitted spec verifiable without a cluster; `provision_tenant_namespace()`
+now calls them and is otherwise unchanged.
+
+Changes:
+
+| | before | after |
+|---|---|---|
+| image | `nginx:alpine` | `TENANT_IMAGE` — digest-pinned nginx-unprivileged |
+| imagePullPolicy | unset | `Always` |
+| container port | 80 | `TENANT_CONTAINER_PORT` = 8080, named `http` |
+| pod securityContext | none | runAsNonRoot, uid 101, fsGroup 101 |
+| container securityContext | none | no-escalation, read-only rootfs, non-root, drop ALL |
+| volumes | site | site + tmp + nginx-cache (emptyDir, Memory, 16Mi) |
+| memory limit | 128Mi | 256Mi |
+| Service targetPort | 80 | 8080 |
+| Service on 409 | **silent no-op** | **PATCH** |
+
+**`POD_MEM_LIMIT_MI` 128Mi → 256Mi is a real consequence, not a tidy-up.** It matches
+ssmrv's live spec, which is what makes the patch inert, but it ends the 2x headroom the
+constant used to carry: at HPA max the quota's `limits.memory` is now consumed EXACTLY
+(10 x 256Mi = 2560Mi). That is the same shape already documented for demo2's
+requests.cpu/requests.memory, and it is what ssmrv has run with all along. The `pods`
+ceiling (max + 5) still binds first in practice. Recorded in the constants block.
+
+Verification — `nexus-ops/test-provisioner-spec.py`, **46/46**, no cluster contact:
+
+    backend/venv/bin/python nexus-ops/test-provisioner-spec.py
+
+It compares the emitted spec field-by-field against the committed baseline, asserts the
+hardening in its own right, checks the quota arithmetic still admits the pods it sizes,
+and carries controls proving the comparison can fail.
+
+**Two test-design traps worth keeping, both hit on the first run (33/41):**
+
+1. **Equality is the WRONG assertion.** The baseline is a POST-admission object and the
+   emitted spec is PRE-admission, so the API server's defaults — `scheme: HTTP`,
+   `successThreshold: 1`, `timeoutSeconds: 1`, `defaultMode: 420`, `optional: false`,
+   `mountPropagation: None`, `privileged: false` — all read as differences. They are
+   not. A strategic-merge patch only writes the fields it CARRIES, so a field the
+   provisioner omits is left untouched. The correct assertion is **emitted ⊆ live**,
+   which is what `check_inert()` does.
+2. **Kubernetes NORMALISES quantities.** The quota Terraform created as `2000m` is
+   stored and read back as `2`. Comparing the strings reports a difference that does not
+   exist — hence `check_quantity()`.
+   
+   Both would have produced a test that cries wolf on every run, and a check everyone
+   learns to ignore is worse than no check.
+
+Because the subset matcher is laxer than equality, it is itself controlled: five checks
+prove it REJECTS a changed value, a missing key and a shorter list, ACCEPTS live-only
+defaults, and rejects an unhardened container outright.
+
+**Nothing running changed, verified rather than assumed:**
+
+    manage.py check                      -> 0 issues
+    live ssmrv Deployment vs baseline    -> byte-identical (no cluster change)
+    k8s_provisioner.py mtime  20:06:03   >  nexus-backend start 16:54:39
+
+**The running backend still holds the OLD provisioner**, and that is a safety property
+here, not an oversight — this code cannot take effect by accident. It goes live only
+when a human runs `sudo systemctl restart nexus-backend`, which should happen as part of
+Step 5, NOT now. Restarting it before Step 2 renames the live container would arm
+exactly the second-container wedge finding 1 describes.
+
 ## STEP 2 — Align the live Deployment WHILE TERRAFORM STILL OWNS IT
 
 The key to a clean handoff. Change `main.tf:185` from `name = "app"` to

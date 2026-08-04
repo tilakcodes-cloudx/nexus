@@ -21,11 +21,39 @@ POD_CPU_REQUEST_M = 50    # m   per pod  -> quota requests.cpu    = max * 50m
 POD_MEM_REQUEST_MI = 64   # Mi  per pod  -> quota requests.memory = max * 64Mi
 POD_CPU_LIMIT_M = 200     # m   per pod  -> quota limits.cpu      = max * 200m
 
-# Deliberately 2x the container's 128Mi limit, mirroring section 9's
-# `max_replicas * 256Mi`. Kept as-is rather than "corrected" so the two
-# provisioning paths produce identical quotas.
+# Mirrors section 9's `max_replicas * 256Mi`. Since 2026-08-04 this is no longer
+# 2x the container's limit — POD_MEM_LIMIT_MI was raised from 128Mi to 256Mi to
+# match the hardened spec Terraform ran for ssmrv, so the two are now EQUAL.
+#
+# The consequence, stated rather than discovered later: at HPA max the quota's
+# limits.memory is consumed EXACTLY, with zero headroom (10 x 256Mi = 2560Mi).
+# That is the same shape already documented for demo2's requests.cpu and
+# requests.memory, and it is what ssmrv has run with all along. The `pods`
+# ceiling (max + 5) still binds first in practice.
 QUOTA_MEM_LIMIT_PER_POD_MI = 256
-POD_MEM_LIMIT_MI = 128
+POD_MEM_LIMIT_MI = 256
+
+# ---------------------------------------------------------------------------
+# Tenant workload image and port — the hardened spec, matching terraform/main.tf
+# section 4 exactly (2026-08-04, SSMRV-WORKLOAD-HANDOFF step 1).
+#
+# DIGEST-PINNED ON PURPOSE. `:alpine` is a floating tag — the image behind it
+# changes without warning, so two deploys months apart produce different
+# infrastructure from identical code. The digest is also what Checkov's
+# CKV_K8S_14 / CKV_K8S_43 require, and once the workload leaves Terraform this
+# constant is the ONLY thing keeping those checks satisfiable.
+#
+# To roll forward: docker pull, then read the new digest from
+#   kubectl get pod -n tenant-<t> -o jsonpath='{..imageID}'
+TENANT_IMAGE = (
+    "nginxinc/nginx-unprivileged:alpine"
+    "@sha256:a718212f9cf21e241f14067333000a3f0930292f5354fe0db269e9a2a2596b9e"
+)
+
+# 8080, not 80. nginx-unprivileged runs as uid 101 and CANNOT bind a privileged
+# port — this is the whole reason the image is safe to run non-root, and the
+# reason plain `nginx:alpine` CrashLoopBackOffs under this pod securityContext.
+TENANT_CONTAINER_PORT = 8080
 
 # Spare pod slots for rolling updates and one-off Jobs (e.g. the surge load
 # generator) on top of a fully scaled-out tenant.
@@ -156,6 +184,149 @@ def ensure_tenant_isolation(core_v1, networking_v1, namespace_name: str, schema_
     return result
 
 
+def build_tenant_deployment(schema_name: str, html_hash: str):
+    """
+    Build the tenant Deployment. PURE — constructs and returns the object, talks
+    to nothing. Extracted from provision_tenant_namespace() on 2026-08-04 so the
+    emitted spec can be verified against the live baseline WITHOUT a cluster
+    (see nexus-ops/test-provisioner-spec.py).
+
+    THIS SPEC IS DELIBERATELY BYTE-EQUIVALENT TO terraform/main.tf SECTION 4.
+    That is the whole point of SSMRV-WORKLOAD-HANDOFF step 1: when the workload
+    is handed to Django, this patch has to be INERT against the object Terraform
+    leaves behind, or the handoff rolls ssmrv onto a weaker pod. Every field
+    below has a counterpart there. Changing one without changing the other
+    re-opens the divergence this migration exists to close.
+
+    The hardening is not decoration — it is what makes the tenant pass the CI
+    security gate (CKV_K8S_16/20/22/14/43 and friends):
+      * non-root, uid 101, no privilege escalation, ALL capabilities dropped
+      * read-only root filesystem, with tmpfs for the only two paths nginx
+        actually writes (/tmp holds the pid file and every *_temp_path in
+        nginx-unprivileged; /var/cache/nginx is created at startup)
+      * image pinned by DIGEST, pulled Always
+    """
+    deployment_name = f"{schema_name}-app"
+
+    return client.V1Deployment(
+        metadata=client.V1ObjectMeta(name=deployment_name, namespace=f"tenant-{schema_name}"),
+        spec=client.V1DeploymentSpec(
+            replicas=TENANT_MIN_REPLICAS,
+            selector=client.V1LabelSelector(match_labels={"app": deployment_name}),
+            template=client.V1PodTemplateSpec(
+                metadata=client.V1ObjectMeta(
+                    labels={"app": deployment_name},
+                    annotations={"nexus/site-hash": html_hash},
+                ),
+                spec=client.V1PodSpec(
+                    # Pod-level: every container here runs as the nginx
+                    # unprivileged uid. fs_group makes the mounted ConfigMap
+                    # readable by it.
+                    security_context=client.V1PodSecurityContext(
+                        run_as_non_root=True,
+                        run_as_user=101,
+                        fs_group=101,
+                    ),
+                    volumes=[
+                        client.V1Volume(
+                            name="site",
+                            config_map=client.V1ConfigMapVolumeSource(name=f"{schema_name}-site"),
+                        ),
+                        # Writable scratch for a container whose root filesystem
+                        # is sealed. Memory-backed and per-pod, so nothing
+                        # survives a restart — the point being that no state
+                        # should accumulate in a stateless web tier. Sized
+                        # explicitly: a tmpfs is charged against the container's
+                        # memory limit, so an unbounded one turns a runaway write
+                        # into an OOM kill.
+                        client.V1Volume(
+                            name="tmp",
+                            empty_dir=client.V1EmptyDirVolumeSource(medium="Memory", size_limit="16Mi"),
+                        ),
+                        client.V1Volume(
+                            name="nginx-cache",
+                            empty_dir=client.V1EmptyDirVolumeSource(medium="Memory", size_limit="16Mi"),
+                        ),
+                    ],
+                    containers=[
+                        client.V1Container(
+                            name=deployment_name,
+                            image=TENANT_IMAGE,
+                            # The image is digest-pinned, so Always costs one
+                            # registry HEAD per pod start and guarantees the node
+                            # never serves a stale cached layer under a reused tag.
+                            image_pull_policy="Always",
+                            ports=[client.V1ContainerPort(
+                                container_port=TENANT_CONTAINER_PORT, name="http",
+                            )],
+                            volume_mounts=[
+                                # Read-only: a mounted ConfigMap cannot accept
+                                # writes, and nginx has no reason to write into
+                                # its own docroot.
+                                client.V1VolumeMount(
+                                    name="site", mount_path="/usr/share/nginx/html", read_only=True,
+                                ),
+                                client.V1VolumeMount(name="tmp", mount_path="/tmp"),
+                                client.V1VolumeMount(name="nginx-cache", mount_path="/var/cache/nginx"),
+                            ],
+                            # Same constants the ResourceQuota is computed from, so
+                            # the quota always admits what these pods declare.
+                            resources=client.V1ResourceRequirements(
+                                requests={
+                                    "cpu": f"{POD_CPU_REQUEST_M}m",
+                                    "memory": f"{POD_MEM_REQUEST_MI}Mi",
+                                },
+                                limits={
+                                    "cpu": f"{POD_CPU_LIMIT_M}m",
+                                    "memory": f"{POD_MEM_LIMIT_MI}Mi",
+                                },
+                            ),
+                            security_context=client.V1SecurityContext(
+                                allow_privilege_escalation=False,
+                                read_only_root_filesystem=True,
+                                run_as_non_root=True,
+                                run_as_user=101,
+                                capabilities=client.V1Capabilities(drop=["ALL"]),
+                            ),
+                            liveness_probe=client.V1Probe(
+                                http_get=client.V1HTTPGetAction(path="/", port=TENANT_CONTAINER_PORT),
+                                initial_delay_seconds=5,
+                                period_seconds=10,
+                                failure_threshold=3,
+                            ),
+                            readiness_probe=client.V1Probe(
+                                http_get=client.V1HTTPGetAction(path="/", port=TENANT_CONTAINER_PORT),
+                                initial_delay_seconds=3,
+                                period_seconds=5,
+                                failure_threshold=3,
+                            ),
+                        )
+                    ],
+                ),
+            ),
+        ),
+    )
+
+
+def build_tenant_service(schema_name: str):
+    """
+    Build the tenant Service. PURE, same reasoning as build_tenant_deployment.
+
+    port 80 -> targetPort 8080: the cluster-facing port is unchanged (the Ingress
+    still routes to port 80), only the container behind it moved to the
+    unprivileged port. Matches terraform/main.tf section 5.
+    """
+    deployment_name = f"{schema_name}-app"
+
+    return client.V1Service(
+        metadata=client.V1ObjectMeta(name=f"{schema_name}-svc", namespace=f"tenant-{schema_name}"),
+        spec=client.V1ServiceSpec(
+            selector={"app": deployment_name},
+            ports=[client.V1ServicePort(port=80, target_port=TENANT_CONTAINER_PORT)],
+        ),
+    )
+
+
 def provision_tenant_namespace(schema_name: str, site_html: str = ""):
     """
     Creates a real Kubernetes namespace + Deployment + Service for a tenant.
@@ -201,56 +372,8 @@ def provision_tenant_namespace(schema_name: str, site_html: str = ""):
             raise
 
     # 2. Create a Deployment — the actual pods for this tenant
-    #    Using a lightweight nginx placeholder for now — this becomes your real
-    #    tenant workload once Phase 6's frontend exists. The mechanism is what matters.
     deployment_name = f"{schema_name}-app"
-    deployment = client.V1Deployment(
-        metadata=client.V1ObjectMeta(name=deployment_name, namespace=namespace_name),
-        spec=client.V1DeploymentSpec(
-            replicas=TENANT_MIN_REPLICAS,
-            selector=client.V1LabelSelector(match_labels={"app": deployment_name}),
-            template=client.V1PodTemplateSpec(
-                metadata=client.V1ObjectMeta(
-                    labels={"app": deployment_name},
-                    annotations={"nexus/site-hash": html_hash},
-                ),
-                spec=client.V1PodSpec(volumes=[client.V1Volume(name="site", config_map=client.V1ConfigMapVolumeSource(name=f"{schema_name}-site"))], containers=[
-                    client.V1Container(
-                        name=deployment_name,
-                        image="nginx:alpine",
-                        ports=[client.V1ContainerPort(container_port=80)],
-                        volume_mounts=[client.V1VolumeMount(
-                            name="site", mount_path="/usr/share/nginx/html", read_only=True,
-                        )],
-                        # Same constants the ResourceQuota is computed from, so
-                        # the quota always admits what these pods declare.
-                        resources=client.V1ResourceRequirements(
-                            requests={
-                                "cpu": f"{POD_CPU_REQUEST_M}m",
-                                "memory": f"{POD_MEM_REQUEST_MI}Mi",
-                            },
-                            limits={
-                                "cpu": f"{POD_CPU_LIMIT_M}m",
-                                "memory": f"{POD_MEM_LIMIT_MI}Mi",
-                            },
-                        ),
-                        liveness_probe=client.V1Probe(
-                            http_get=client.V1HTTPGetAction(path="/", port=80),
-                            initial_delay_seconds=5,
-                            period_seconds=10,
-                            failure_threshold=3,
-                        ),
-                        readiness_probe=client.V1Probe(
-                            http_get=client.V1HTTPGetAction(path="/", port=80),
-                            initial_delay_seconds=2,
-                            period_seconds=5,
-                            failure_threshold=3,
-                        ),
-                    )
-                ])
-            )
-        )
-    )
+    deployment = build_tenant_deployment(schema_name, html_hash)
     try:
         apps_v1.create_namespaced_deployment(namespace=namespace_name, body=deployment)
     except ApiException as e:
@@ -264,17 +387,26 @@ def provision_tenant_namespace(schema_name: str, site_html: str = ""):
             raise
 
     # 3. Create a Service — exposes the pods inside the cluster
-    service = client.V1Service(
-        metadata=client.V1ObjectMeta(name=f"{schema_name}-svc", namespace=namespace_name),
-        spec=client.V1ServiceSpec(
-            selector={"app": deployment_name},
-            ports=[client.V1ServicePort(port=80, target_port=80)],
-        )
-    )
+    service = build_tenant_service(schema_name)
     try:
         core_v1.create_namespaced_service(namespace=namespace_name, body=service)
     except ApiException as e:
-        if e.status != 409:
+        if e.status == 409:
+            # PATCHES on 409 — it used to be a silent no-op, and that was a real
+            # bug waiting to fire (SSMRV-WORKLOAD-HANDOFF finding 5). The seven
+            # Django-provisioned tenants have Services still targeting port 80.
+            # The container moved to 8080, so without this patch every one of
+            # them would break at its NEXT redeploy — not at deploy time, which
+            # is the hardest kind of breakage to attribute.
+            #
+            # Safe to patch: the python client drops None fields, so the body
+            # carries only selector + ports. clusterIP is never sent and never
+            # clobbered. Service ports merge on `port`, so the existing port-80
+            # entry has its targetPort updated in place rather than duplicated.
+            core_v1.patch_namespaced_service(
+                name=f"{schema_name}-svc", namespace=namespace_name, body=service
+            )
+        else:
             raise
 
     # 4. HPA — this is what makes "50,000 users arrive" real instead of animated
