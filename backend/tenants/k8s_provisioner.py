@@ -50,10 +50,30 @@ TENANT_IMAGE = (
     "@sha256:a718212f9cf21e241f14067333000a3f0930292f5354fe0db269e9a2a2596b9e"
 )
 
-# 8080, not 80. nginx-unprivileged runs as uid 101 and CANNOT bind a privileged
+# 8080, not 80. nginx-unprivileged runs unprivileged and CANNOT bind a privileged
 # port — this is the whole reason the image is safe to run non-root, and the
 # reason plain `nginx:alpine` CrashLoopBackOffs under this pod securityContext.
 TENANT_CONTAINER_PORT = 8080
+
+# ---------------------------------------------------------------------------
+# The uid every tenant container runs as. ABOVE 10000 ON PURPOSE (Checkov
+# CKV_K8S_40): uids below that range collide with accounts a host distribution
+# hands out, so a container escaping its namespace lands on an identity the host
+# already trusts. 10101 keeps the image's own "101" lineage legible.
+#
+# This is NOT the image's baked-in uid — the image ships 101. nginx-unprivileged
+# tolerates an arbitrary uid, which was verified by RUNNING it, not assumed:
+# uid 10101 + sealed rootfs + cap-drop ALL + no-new-privileges serves 200.
+#
+# fsGroup MUST equal this value, and that coupling is load-bearing rather than
+# tidy. The tmpfs volumes below are the only writable paths, and Kubernetes
+# group-owns an emptyDir to fsGroup. Raising run_as_user while leaving fs_group
+# at 101 makes /tmp unwritable, and nginx dies at startup with
+#   [emerg] mkdir() "/tmp/proxy_temp" failed (13: Permission denied)
+# — the exact CrashLoopBackOff signature of the 2026-07-30 nginx:alpine wedge.
+# Proven by a deliberate control run that reproduced that error. Change the two
+# together or not at all.
+TENANT_RUN_AS_UID = 10101
 
 # Spare pod slots for rolling updates and one-off Jobs (e.g. the surge load
 # generator) on top of a fully scaled-out tenant.
@@ -242,7 +262,8 @@ def build_tenant_deployment(schema_name: str, html_hash: str):
 
     The hardening is not decoration — it is what makes the tenant pass the CI
     security gate (CKV_K8S_16/20/22/14/43 and friends):
-      * non-root, uid 101, no privilege escalation, ALL capabilities dropped
+      * non-root at a high uid, no privilege escalation, ALL capabilities dropped
+      * RuntimeDefault seccomp, and no ServiceAccount token mounted
       * read-only root filesystem, with tmpfs for the only two paths nginx
         actually writes (/tmp holds the pid file and every *_temp_path in
         nginx-unprivileged; /var/cache/nginx is created at startup)
@@ -261,13 +282,33 @@ def build_tenant_deployment(schema_name: str, html_hash: str):
                     annotations={"nexus/site-hash": html_hash},
                 ),
                 spec=client.V1PodSpec(
-                    # Pod-level: every container here runs as the nginx
-                    # unprivileged uid. fs_group makes the mounted ConfigMap
-                    # readable by it.
+                    # A tenant's nginx never calls the Kubernetes API, so the
+                    # projected ServiceAccount token is pure downside: it is a
+                    # real API credential mounted into a pod that serves
+                    # attacker-supplied HTML. Turning it off removes the
+                    # credential rather than trusting nothing to read it
+                    # (CKV_K8S_38).
+                    automount_service_account_token=False,
+                    # Pod-level: every container here runs as the high uid
+                    # above. fs_group makes the mounted ConfigMap readable by
+                    # it AND the tmpfs volumes writable — see TENANT_RUN_AS_UID
+                    # for why the two values must move together.
                     security_context=client.V1PodSecurityContext(
                         run_as_non_root=True,
-                        run_as_user=101,
-                        fs_group=101,
+                        run_as_user=TENANT_RUN_AS_UID,
+                        fs_group=TENANT_RUN_AS_UID,
+                        # Confines the container to the container runtime's
+                        # default syscall allowlist. Unconfined is the default
+                        # otherwise, which leaves the whole syscall surface
+                        # reachable (CKV_K8S_31).
+                        #
+                        # This is the FIELD, deliberately not the old
+                        # `seccomp.security.alpha.kubernetes.io/pod` annotation:
+                        # that annotation was removed in Kubernetes 1.25 and is
+                        # now silently ignored, so it would satisfy a scanner
+                        # while confining nothing at all — a scanner passing
+                        # over a control that does not exist.
+                        seccomp_profile=client.V1SeccompProfile(type="RuntimeDefault"),
                     ),
                     volumes=[
                         client.V1Volume(
@@ -327,7 +368,7 @@ def build_tenant_deployment(schema_name: str, html_hash: str):
                                 allow_privilege_escalation=False,
                                 read_only_root_filesystem=True,
                                 run_as_non_root=True,
-                                run_as_user=101,
+                                run_as_user=TENANT_RUN_AS_UID,
                                 capabilities=client.V1Capabilities(drop=["ALL"]),
                             ),
                             liveness_probe=client.V1Probe(

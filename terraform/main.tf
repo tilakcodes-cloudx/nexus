@@ -174,11 +174,31 @@ resource "kubernetes_deployment" "tenant_app" {
       }
 
       spec {
+        # A tenant's nginx never calls the Kubernetes API, so the projected
+        # ServiceAccount token is pure downside: a real API credential mounted
+        # into a pod serving attacker-supplied HTML (CKV_K8S_38).
+        automount_service_account_token = false
+
         # Hardening: containers do not run as root and cannot escalate privilege.
+        #
+        # 10101, not the image's baked-in 101: uids under 10000 collide with
+        # accounts a host distribution hands out (CKV_K8S_40). fs_group MUST
+        # track it — Kubernetes group-owns the tmpfs volumes below to fs_group,
+        # so raising one without the other makes /tmp unwritable and nginx dies
+        # with `mkdir() "/tmp/proxy_temp" failed (13: Permission denied)`.
+        # This value is mirrored by TENANT_RUN_AS_UID in
+        # backend/tenants/k8s_provisioner.py and the two must not drift.
         security_context {
           run_as_non_root = true
-          run_as_user     = 101 # nginx unprivileged uid
-          fs_group        = 101
+          run_as_user     = 10101
+          fs_group        = 10101
+
+          # The FIELD, not the pre-1.25 annotation — that annotation is now
+          # silently ignored and would satisfy a scanner while confining
+          # nothing (CKV_K8S_31).
+          seccomp_profile {
+            type = "RuntimeDefault"
+          }
         }
 
         container {
@@ -245,7 +265,7 @@ resource "kubernetes_deployment" "tenant_app" {
             allow_privilege_escalation = false
             read_only_root_filesystem  = true
             run_as_non_root            = true
-            run_as_user                = 101
+            run_as_user                = 10101 # see the pod security_context above
 
             capabilities {
               drop = ["ALL"]

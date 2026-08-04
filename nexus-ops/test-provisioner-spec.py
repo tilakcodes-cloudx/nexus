@@ -31,11 +31,33 @@ sys.path.insert(0, os.path.join(REPO, 'backend'))
 from tenants.k8s_provisioner import (  # noqa: E402
     POD_CPU_LIMIT_M, POD_CPU_REQUEST_M, POD_MEM_LIMIT_MI, POD_MEM_REQUEST_MI,
     QUOTA_MEM_LIMIT_PER_POD_MI, TENANT_CONTAINER_PORT, TENANT_IMAGE,
-    TENANT_MAX_REPLICAS, TENANT_MIN_REPLICAS,
+    TENANT_MAX_REPLICAS, TENANT_MIN_REPLICAS, TENANT_RUN_AS_UID,
     build_tenant_deployment, build_tenant_service,
 )
 
 BASELINE = os.path.join(REPO, 'nexus-ops', 'ssmrv-handoff-baseline')
+
+# ---------------------------------------------------------------------------
+# PATHS WHERE THE EMITTED SPEC IS KNOWINGLY AHEAD OF LIVE ssmrv.
+#
+# The Checkov hardening of 2026-08-04 (CKV_K8S_40/38/31) moved BOTH
+# terraform/main.tf section 4 and the provisioner. Terraform's CODE and the
+# provisioner agree; the live ssmrv OBJECT does not yet, because nobody has run
+# `terraform apply`. Until that apply lands, Django's patch is no longer inert
+# against ssmrv — it would harden it.
+#
+# This is an allowlist, not a suppression, and it is checked in BOTH directions
+# below: every path here must genuinely still diverge, and nothing outside it
+# may diverge at all. So it cannot rot into a blanket exemption — the moment the
+# apply lands, this test FAILS and tells you to empty the list. That is
+# deliberate: a stale allowlist is how a real regression gets waved through.
+PENDING_APPLY = {
+    'container.securityContext.runAsUser',
+    'pod.securityContext.runAsUser',
+    'pod.securityContext.fsGroup',
+    'pod.securityContext.seccompProfile',
+    'pod.automountServiceAccountToken',
+}
 
 PASS = FAIL = 0
 
@@ -104,6 +126,32 @@ def _subset(emitted, live, path=''):
     return None
 
 
+def _all_diffs(emitted, live, path=''):
+    """
+    Like _subset, but collects EVERY divergent path instead of stopping at the
+    first. _subset answers "is the patch inert"; once the answer is a deliberate
+    "no", the useful question becomes "diverging exactly where we intended", and
+    that needs the whole set.
+    """
+    if isinstance(emitted, dict):
+        if not isinstance(live, dict):
+            return [path or '.']
+        out = []
+        for key, value in emitted.items():
+            out += _all_diffs(value, live.get(key), f"{path}.{key}" if path else key)
+        return out
+    if isinstance(emitted, list):
+        if not isinstance(live, list) or len(emitted) != len(live):
+            return [path or '.']
+        out = []
+        for index, value in enumerate(emitted):
+            out += _all_diffs(value, live[index], f"{path}[{index}]")
+        return out
+    if _quantity(emitted) != _quantity(live):
+        return [path or '.']
+    return []
+
+
 def check_inert(label, emitted, live):
     """The patch is inert for this field iff emitted is a subset of live."""
     global PASS, FAIL
@@ -152,8 +200,6 @@ check("imagePullPolicy", emit_ctr['imagePullPolicy'], live_ctr['imagePullPolicy'
 check("containerPort", emit_ctr['ports'][0]['containerPort'], live_ctr['ports'][0]['containerPort'])
 check("port name", emit_ctr['ports'][0].get('name'), live_ctr['ports'][0].get('name'))
 check_inert("resources", emit_ctr['resources'], live_ctr['resources'])
-check_inert("container securityContext", emit_ctr['securityContext'], live_ctr['securityContext'])
-check_inert("pod securityContext", emit_pod['securityContext'], live_pod['securityContext'])
 check_inert("livenessProbe", emit_ctr['livenessProbe'], live_ctr['livenessProbe'])
 check_inert("readinessProbe", emit_ctr['readinessProbe'], live_ctr['readinessProbe'])
 check("replicas", emitted['spec']['replicas'], live['spec']['replicas'])
@@ -180,14 +226,43 @@ check("emitted container name", emit_ctr['name'], 'ssmrv-app')
 check("names MATCH -> patch replaces in place, does not add", emit_ctr['name'], live_ctr['name'])
 
 # The whole claim in one assertion, rather than 17 field comparisons that a
-# reader has to add up. If the ENTIRE emitted container and pod spec are subsets
-# of the live ones, then every field the patch carries already holds that value
-# live — which is exactly what "the patch is inert" means.
-print("\n=== THE CLAIM, in one assertion: Django's patch is INERT ===")
-check_inert("whole container is a subset of live", emit_ctr, live_ctr)
-check_inert("whole pod spec is a subset of live",
-            {k: v for k, v in emit_pod.items() if k != 'containers'},
-            {k: v for k, v in live_pod.items() if k != 'containers'})
+# reader has to add up. Until 2026-08-04 this was "the patch is INERT" — the
+# entire emitted spec being a subset of live. The Checkov hardening made that
+# deliberately false, so the claim is now the tighter one:
+#
+#     the patch diverges from live ssmrv at EXACTLY the paths the hardening
+#     moved, and nowhere else
+#
+# which is strictly stronger than the old assertion was, because it pins the
+# divergence instead of only forbidding it. An unintended change to any other
+# field still fails here, and so does an intended one that someone forgot to
+# declare.
+print("\n=== THE CLAIM: divergence from live ssmrv is EXACTLY the hardening ===")
+diffs = set(_all_diffs(emit_ctr, live_ctr, 'container')) | set(_all_diffs(
+    {k: v for k, v in emit_pod.items() if k != 'containers'},
+    {k: v for k, v in live_pod.items() if k != 'containers'}, 'pod'))
+check("divergence set == PENDING_APPLY", diffs, PENDING_APPLY)
+if diffs != PENDING_APPLY:
+    for extra in sorted(diffs - PENDING_APPLY):
+        print(f"          UNEXPECTED divergence: {extra}")
+    for gone in sorted(PENDING_APPLY - diffs):
+        print(f"          no longer diverges (applied? empty it): {gone}")
+
+# The divergence is one-directional ON PURPOSE: every path above must be the
+# patch HARDENING ssmrv, never weakening it. Option A of the handoff was chosen
+# precisely so the convergence goes upward, and this is that promise as an
+# assertion rather than a paragraph.
+print("\n=== the divergence hardens ssmrv, it does not weaken it ===")
+check("uid rises, not falls", emit_ctr['securityContext']['runAsUser'] >
+      live_ctr['securityContext']['runAsUser'], True)
+check("live ssmrv had NO seccomp profile", live_pod['securityContext'].get('seccompProfile'), None)
+check("emitted adds RuntimeDefault seccomp",
+      emit_pod['securityContext']['seccompProfile']['type'], 'RuntimeDefault')
+# Not "the field is absent and therefore defaults to true" — the API server
+# materialised it, so the live baseline states it outright. ssmrv is mounting a
+# real API credential into a pod that serves tenant HTML, today.
+check("live ssmrv DOES mount a SA token", live_pod['automountServiceAccountToken'], True)
+check("emitted disables the SA token", emit_pod['automountServiceAccountToken'], False)
 
 # ---------------------------------------------------------------------------
 print("\n=== hardening present in its own right (not just 'matches baseline') ===")
@@ -195,7 +270,18 @@ sc = emit_ctr['securityContext']
 check("allowPrivilegeEscalation false", sc['allowPrivilegeEscalation'], False)
 check("readOnlyRootFilesystem true", sc['readOnlyRootFilesystem'], True)
 check("runAsNonRoot true", sc['runAsNonRoot'], True)
-check("runAsUser 101", sc['runAsUser'], 101)
+check("runAsUser == TENANT_RUN_AS_UID", sc['runAsUser'], TENANT_RUN_AS_UID)
+# The threshold, not the literal: CKV_K8S_40 is about the RANGE (uids under
+# 10000 collide with host accounts), so asserting `== 10101` would pass a future
+# edit to 9999 that re-breaks the check for the reason it exists.
+check("runAsUser above the 10000 host-collision range", sc['runAsUser'] > 10000, True)
+check("pod uid matches container uid", emit_pod['securityContext']['runAsUser'], sc['runAsUser'])
+# The coupling that CrashLoopBackOffs the tenant if broken — Kubernetes
+# group-owns the tmpfs emptyDirs to fsGroup, so a mismatch makes /tmp unwritable
+# and nginx dies with `mkdir() "/tmp/proxy_temp" failed (13: Permission denied)`.
+# Reproduced deliberately as a control before this was written.
+check("fsGroup tracks runAsUser (or /tmp is unwritable)",
+      emit_pod['securityContext']['fsGroup'], sc['runAsUser'])
 check("capabilities drop ALL", sc['capabilities']['drop'], ['ALL'])
 check("image is digest-pinned", '@sha256:' in emit_ctr['image'], True)
 check("image is nginx-unprivileged", 'nginx-unprivileged' in emit_ctr['image'], True)
@@ -251,6 +337,18 @@ check("subset ACCEPTS live-only defaults (the whole reason for subset)",
       _subset({'path': '/'}, {'path': '/', 'scheme': 'HTTP'}), None)
 check("subset REJECTS an unhardened container against the live one",
       _subset(bad, live_ctr) is not None, True)
+
+# _all_diffs is new and now carries the main claim, so it gets the same
+# treatment: shown to find divergence, to find ALL of it rather than just the
+# first, and to stay silent when there is none.
+check("all_diffs finds a changed value", _all_diffs({'runAsUser': 0}, {'runAsUser': 101}),
+      ['runAsUser'])
+check("all_diffs finds EVERY divergence, not just the first",
+      sorted(_all_diffs({'a': 1, 'b': 2}, {'a': 9, 'b': 9})), ['a', 'b'])
+check("all_diffs finds a missing key", _all_diffs({'seccompProfile': {'type': 'x'}}, {}),
+      ['seccompProfile'])
+check("all_diffs ACCEPTS live-only defaults", _all_diffs({'path': '/'}, {'path': '/', 'scheme': 'HTTP'}), [])
+check("all_diffs is silent on identical input", _all_diffs(emit_ctr, emit_ctr), [])
 
 # ---------------------------------------------------------------------------
 total = PASS + FAIL
