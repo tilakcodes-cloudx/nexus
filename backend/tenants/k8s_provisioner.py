@@ -66,42 +66,41 @@ def get_k8s_clients():
     return client.CoreV1Api(), client.AppsV1Api(), client.AutoscalingV2Api(), client.NetworkingV1Api(), client.CustomObjectsApi()
 
 
-def ensure_tenant_isolation(core_v1, networking_v1, namespace_name: str, schema_name: str):
+def build_tenant_isolation_labels(schema_name: str):
     """
-    Give a Django-provisioned tenant the same two isolation controls Terraform
-    creates for the tenants listed in `var.isolation_only_tenants`:
+    Provenance labels shared by BOTH isolation objects — distinct from
+    Terraform's (managed-by=terraform / provisioned-by=gitops) so
+    `kubectl get netpol -A --show-labels` tells you which path owns any given
+    object.
 
-        {schema}-deny-cross-tenant   NetworkPolicy
-        {schema}-quota               ResourceQuota
-
-    Both are byte-compatible with terraform/main.tf section 9, so a namespace
-    provisioned through the UI is indistinguishable from one Terraform built.
-
-    IDEMPOTENT AND NON-DESTRUCTIVE: on 409 this does nothing at all — no patch,
-    no replace. The eight tenants live today have Terraform-owned copies of
-    these exact object names, and redeploying one through the UI must not
-    modify them or `terraform plan` would show drift forever. This is a
-    deliberate difference from the ConfigMap above, which does replace on 409.
-
-    Returns a dict of {object_name: "created"|"exists"} so the caller can
-    surface what actually happened instead of assuming success.
+    Defined once because two copies of a label set is exactly the drift this
+    module keeps designing against: the quota and the netpol must agree about
+    who provisioned them, or the ownership signal above stops being reliable.
     """
-    result = {}
-
-    # Provenance labels — distinct from Terraform's
-    # (managed-by=terraform / provisioned-by=gitops) so `kubectl get netpol -A
-    # --show-labels` tells you which path owns any given object.
-    labels = {
+    return {
         "app.kubernetes.io/part-of": "nexus",
         "app.kubernetes.io/managed-by": "nexus-provisioner",
         "nexus.io/provisioned-by": "django",
         "nexus.io/tenant": schema_name,
     }
 
-    # --- ResourceQuota -----------------------------------------------------
-    quota_name = f"{schema_name}-quota"
-    quota = client.V1ResourceQuota(
-        metadata=client.V1ObjectMeta(name=quota_name, namespace=namespace_name, labels=labels),
+
+def build_tenant_resource_quota(namespace_name: str, schema_name: str):
+    """
+    Build the tenant ResourceQuota. PURE — constructs and returns the object,
+    talks to nothing. Extracted from ensure_tenant_isolation() on 2026-08-04 so
+    the emitted spec can be rendered and scanned without a cluster, same
+    reasoning as build_tenant_deployment.
+
+    Every value derives from the sizing constants at the top of this file, which
+    reproduce terraform/main.tf section 9 exactly.
+    """
+    return client.V1ResourceQuota(
+        metadata=client.V1ObjectMeta(
+            name=f"{schema_name}-quota",
+            namespace=namespace_name,
+            labels=build_tenant_isolation_labels(schema_name),
+        ),
         spec=client.V1ResourceQuotaSpec(hard={
             "requests.cpu": f"{TENANT_MAX_REPLICAS * POD_CPU_REQUEST_M}m",
             "requests.memory": f"{TENANT_MAX_REPLICAS * POD_MEM_REQUEST_MI}Mi",
@@ -110,20 +109,24 @@ def ensure_tenant_isolation(core_v1, networking_v1, namespace_name: str, schema_
             "pods": str(TENANT_MAX_REPLICAS + QUOTA_POD_SLACK),
         }),
     )
-    try:
-        core_v1.create_namespaced_resource_quota(namespace=namespace_name, body=quota)
-        result[quota_name] = "created"
-    except ApiException as e:
-        if e.status == 409:
-            result[quota_name] = "exists"  # Terraform's, or ours from a previous deploy
-        else:
-            raise
 
-    # --- NetworkPolicy -----------------------------------------------------
-    # Deny-by-default ingress with exactly two exceptions.
-    netpol_name = f"{schema_name}-deny-cross-tenant"
-    netpol = client.V1NetworkPolicy(
-        metadata=client.V1ObjectMeta(name=netpol_name, namespace=namespace_name, labels=labels),
+
+def build_tenant_network_policy(namespace_name: str, schema_name: str):
+    """
+    Build the tenant NetworkPolicy. PURE, same reasoning as
+    build_tenant_resource_quota.
+
+    Deny-by-default ingress with exactly two exceptions. This spec was verified
+    byte-identical to Terraform's copy (apart from name, namespace selector and
+    provenance labels) — do not restructure it without re-running the
+    settled-pod probe in both directions.
+    """
+    return client.V1NetworkPolicy(
+        metadata=client.V1ObjectMeta(
+            name=f"{schema_name}-deny-cross-tenant",
+            namespace=namespace_name,
+            labels=build_tenant_isolation_labels(schema_name),
+        ),
         spec=client.V1NetworkPolicySpec(
             # Empty selector = every pod in the namespace.
             pod_selector=client.V1LabelSelector(),
@@ -172,6 +175,45 @@ def ensure_tenant_isolation(core_v1, networking_v1, namespace_name: str, schema_
             ],
         ),
     )
+
+
+def ensure_tenant_isolation(core_v1, networking_v1, namespace_name: str, schema_name: str):
+    """
+    Give a Django-provisioned tenant the same two isolation controls Terraform
+    creates for the tenants listed in `var.isolation_only_tenants`:
+
+        {schema}-deny-cross-tenant   NetworkPolicy
+        {schema}-quota               ResourceQuota
+
+    Both are byte-compatible with terraform/main.tf section 9, so a namespace
+    provisioned through the UI is indistinguishable from one Terraform built.
+
+    IDEMPOTENT AND NON-DESTRUCTIVE: on 409 this does nothing at all — no patch,
+    no replace. The eight tenants live today have Terraform-owned copies of
+    these exact object names, and redeploying one through the UI must not
+    modify them or `terraform plan` would show drift forever. This is a
+    deliberate difference from the ConfigMap above, which does replace on 409.
+
+    Returns a dict of {object_name: "created"|"exists"} so the caller can
+    surface what actually happened instead of assuming success.
+    """
+    result = {}
+
+    # --- ResourceQuota -----------------------------------------------------
+    quota_name = f"{schema_name}-quota"
+    quota = build_tenant_resource_quota(namespace_name, schema_name)
+    try:
+        core_v1.create_namespaced_resource_quota(namespace=namespace_name, body=quota)
+        result[quota_name] = "created"
+    except ApiException as e:
+        if e.status == 409:
+            result[quota_name] = "exists"  # Terraform's, or ours from a previous deploy
+        else:
+            raise
+
+    # --- NetworkPolicy -----------------------------------------------------
+    netpol_name = f"{schema_name}-deny-cross-tenant"
+    netpol = build_tenant_network_policy(namespace_name, schema_name)
     try:
         networking_v1.create_namespaced_network_policy(namespace=namespace_name, body=netpol)
         result[netpol_name] = "created"
