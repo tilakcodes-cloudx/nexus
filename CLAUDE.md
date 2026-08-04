@@ -68,7 +68,9 @@ itself moves into k3s; at that point settings.py needs no change, only the env s
 **Phase 4 is CLOSED — backups & restore, DONE AND VERIFIED (2026-08-02).** Commits 29e7956
 and 293eac1, plus `nexus.tfstate` added 2026-08-03 in 3fcdab0 (see BACKUP SET below).
 `pg_dump -Fc` of `nexus_core` on a timer, plus the two .env files; off-box copy
-to **Google Drive via rclone remote `gdrive`**. **Restore was PROVEN by an actual test
+to **Google Drive via rclone remote `gdrive2`** (was `gdrive` until 2026-08-04 — see the
+client_id migration under Known issues; the remote name is the ONLY thing that changed).
+**Restore was PROVEN by an actual test
 restore, not asserted** — that is what closes the phase under the verification standard.
 **Off-box target is Google Drive, NOT R2 — and that was a forced change, not a preference.**
 R2 was specced and written up first, then abandoned at the credential step: creating an R2
@@ -659,25 +661,47 @@ Terraform state — reconcile when it happens.
       provider or region flag anywhere. Retargeting is a remote-name change only.
     - R2 may be revisited if a card ever becomes available; `nexus-ops/GDRIVE-SETUP.md`
       records both paths.
-- **rclone's shared Google Drive client_id is being RETIRED during 2026 — known
-  follow-up, not urgent.** Every rclone call against `gdrive:` prints
-  `NOTICE: ... shared Google Drive client_id, which is being retired and will stop
-  working during 2026`. When it goes, **the off-box leg starts failing** — loudly, not
-  silently, because the script `fail`s the whole run if `rclone copy` errors or if
-  fewer than 3 files land. Fix is to create a dedicated Google Cloud OAuth client_id
-  and add `client_id`/`client_secret` to the `[gdrive]` remote
-  (https://rclone.org/drive/#making-your-own-client-id). Do it before the warning
-  becomes an outage.
-    - **STATUS as of 2026-08-03: the dedicated client_id has NOT been created.** Still
-      running on rclone's shared one, still printing the NOTICE on every run. This is a
-      dated deadline, not an open-ended nice-to-have — "during 2026" means the off-box
-      leg has under five months of guaranteed life. It is the single highest-value
-      unstarted item in the backup story, because Phase 4 is otherwise CLOSED and proven,
-      and this is the one thing that can silently un-close it.
-    - Operationally relevant: that NOTICE goes to **stderr**, verified empirically.
-      The script's `rclone ls | wc -l` file-count gate redirects `2>/dev/null` so the
-      NOTICE cannot be miscounted as a file. If that redirect is ever removed, a
-      short upload could satisfy the file-count check on the strength of a warning line.
+- **rclone shared client_id — MIGRATED 2026-08-04, commit 5e73112. Steps 1-7 DONE AND
+  PROVEN; step 8 is PENDING and date-gated, not forgotten.** This was the single item
+  that could silently un-close an otherwise-proven Phase 4: `gdrive` used rclone's SHARED
+  Google Drive client_id, which Google is retiring **during 2026**, and every call printed
+  the NOTICE saying so. The off-box leg now runs on a dedicated OAuth client_id via remote
+  **`gdrive2`** — same Drive account, same `scope=drive.file`, and the script diff is one
+  word (`RCLONE_REMOTE="${RCLONE_REMOTE:-gdrive2}"`, backup-nexus.sh:55).
+    - **Steps 1-7, all complete:** (1) Google Cloud project + Drive API enabled;
+      (2) OAuth client ID (Desktop app) created; (3) `gdrive2` built as a **PARALLEL**
+      remote — `[gdrive]` was never edited in place, so rollback never depended on an
+      undo; (4) `[gdrive]`'s block proven untouched by diff against the backups taken
+      around the change (the only drift is an `access_token` rclone refreshed during the
+      00:13 run, an hour before gdrive2 existed — `refresh_token`, `type`, `scope` and
+      `team_drive` all unchanged); (5) round-trip integrity on gdrive2 — 4 KB of random
+      data written, read back with `rclone cat`, sha256 matched, then purged and confirmed
+      gone; (6) a FULL backup run via `RCLONE_REMOTE=gdrive2` env override **with the
+      script untouched** (`20260804-005335Z`, 4/4 files off-box, `.ok` written, exit 0);
+      (7) the default flipped in the script and committed.
+    - **Step 8 — PENDING until roughly 2026-08-18: remove `[gdrive]` from rclone.conf and
+      revoke its OAuth token.** Both remotes are still present (`rclone listremotes` ->
+      `gdrive:`, `gdrive2:`). **This is deliberately date-gated, NOT an oversight.** With
+      `scope=drive.file` each remote can only see files IT created, so **gdrive2 cannot
+      read gdrive's older uploads** — deleting `[gdrive]` today would orphan every
+      still-in-retention backup taken before the cutover. The last gdrive upload was
+      `20260804-001359Z`; 14-day retention rolls past it around **2026-08-18**, and only
+      then is the old remote safe to drop.
+    - **Rollback is one word** — edit the default back, or set `RCLONE_REMOTE=gdrive` in
+      the environment. Both verified to resolve correctly.
+    - **Zero retirement notices on gdrive2, with a control** — the NOTICE grep was proven
+      to still fire against `gdrive:`, so the clean result is a real negative and not a
+      broken check. Same discipline as the bogus-password control: a check that cannot
+      fail proves nothing.
+    - Operationally relevant, and still true: that NOTICE goes to **stderr**, verified
+      empirically. The script's `rclone ls | wc -l` file-count gate redirects
+      `2>/dev/null` so the NOTICE cannot be miscounted as a file. If that redirect is ever
+      removed, a short upload could satisfy the file-count check on the strength of a
+      warning line. This mattered more while the shared client_id was in use, but the gate
+      must keep the redirect regardless.
+    - Note `nexus-ops/GDRIVE-SETUP.md` still describes the pre-cutover world in places
+      (`gdrive:` in its verification commands, a `>= 3 files` assertion). The script and
+      this file are correct; that doc has not been swept.
 - **BACKUP SET is FOUR files as of 2026-08-03, not three.** `nexus.tfstate` was added in
   commit 3fcdab0. It was an unrelated exposure found while scoping the drift detector:
   `*.tfstate` is gitignored and was in no backup set, so it existed in exactly one place
@@ -691,6 +715,20 @@ Terraform state — reconcile when it happens.
       `EXPECT_FILES`). Leaving it at 3 would have let a run that silently dropped the new
       file still pass — the exact green-over-nothing the gate exists to prevent. **If you
       ever add a fifth file, raise `EXPECT_FILES` in the same commit.**
+    - **Both were EXERCISED for the first time by the 00:13 run on 2026-08-04, not just
+      written.** Commit 3fcdab0 landed on 2026-08-03 but the only backup that day ran at
+      08:38:14Z — BEFORE it — and shipped 3 files with no tfstate line at all. The
+      first run to carry the new file was `20260804-001359Z`, from the journal:
+          00:13:59  === NEXUS backup 20260804-001359Z ===
+          00:14:00  terraform state -> nexus.tfstate-20260804-001359Z.json
+                    (11 resources, 85007 bytes)
+          00:15:36  off-box OK: 4 files verified present on gdrive
+          00:15:40  === OK: /home/orcab/nexus-backups/20260804-001359Z (804K) ===
+      `Deactivated successfully`, 1min 40.955s wall clock, 23.1M peak. Run size went
+      728K -> 804K, and the `>0 resources` assertion passed against a real 11-resource
+      state. **This run was still on the OLD `gdrive` remote** — it proves the backup-set
+      change, not the client_id migration; those are two separate things that happened
+      about 40 minutes apart the same night.
 - **BACKUP GAPS — deliberately accepted 2026-08-02, do NOT treat as oversights.**
   Phase 4 backs up `nexus_core` (pg_dump -Fc), the two .env files, and `nexus.tfstate`.
   That is a scoping decision backed by measurement, not laziness — see the Phase 4
@@ -830,8 +868,10 @@ Terraform state — reconcile when it happens.
    actual test restore**. R2 was specced first and abandoned — it needs a Cloudflare
    account with a payment method. Three gaps deliberately accepted (Prometheus TSDB, k3s
    SQLite datastore, point-in-time recovery) — see BACKUP GAPS under Known issues.
-   RISK: rclone's shared Google Drive client_id retires during 2026 and the dedicated
-   replacement has NOT been created — this can silently un-close the phase.
+   RISK RETIRED 2026-08-04: the shared-client_id deadline is closed. The off-box leg now
+   runs on the dedicated OAuth client_id via remote `gdrive2`, proven by an unattended
+   timer run at 08:09:29Z with zero retirement notices. One cleanup step remains (drop
+   `[gdrive]`, revoke its token) and is date-gated on retention — see Known issues.
 5. File/media storage — writable per-tenant volume (also solves large media like videos).
 6. Isolation + CI/CD security gates — NetworkPolicy+quotas for all tenants (canary on demo2
    first), verify SAST/SCA/IaC scanning fail builds on findings.
@@ -1053,6 +1093,57 @@ before enabling, or `-auto-approve` runs unattended against live tenants.
 Until then, every apply is run by a human from the node. That is the honest delivery model.
 
 ## Recently completed
+- **Off-box backup leg cut over to the dedicated client_id, and PROVEN UNATTENDED
+  (2026-08-04). Commit 5e73112.** `gdrive` -> `gdrive2`, closing the one dated risk that
+  could have silently un-closed Phase 4. Backup: `nexus-ops/backup-nexus.sh.bak-20260804-005520`.
+  Migration steps 1-7 and the pending step 8 are under Known issues — do not re-derive them.
+  **The proof that matters is the 08:09 run: the first time the SCHEDULED path went through
+  gdrive2, under systemd, with nobody watching.** From the journal:
+      08:09:29  Starting nexus-backup.service...
+      08:09:30  terraform state -> nexus.tfstate-20260804-080929Z.json
+                (11 resources, 85007 bytes)
+      08:09:31  off-box: copying to gdrive2:nexus-backups/20260804-080929Z/
+      08:09:42  off-box OK: 4 files verified present on gdrive2
+      08:09:46  === OK: /home/orcab/nexus-backups/20260804-080929Z (804K) ===
+      08:09:46  Deactivated successfully.
+  `Result=success`, `ExecMainStatus=0`, 16.932s wall clock, 104.7M peak.
+  **ZERO retirement NOTICE lines in that run** — compare the 00:13 run on `gdrive`, which
+  printed two (one per rclone invocation). That is the migration's whole point, visible as
+  an absence in the journal rather than as a claim.
+  **Why this proves more than the step-6 env-override run.** Step 6 (`20260804-005335Z`)
+  was launched by hand from a login shell with `RCLONE_REMOTE=gdrive2` exported. The 08:09
+  run inherited none of that: it used the committed default, under systemd's stripped
+  environment (hard rule #5), with the config resolved from the unit — so it proves the
+  script's own default is correct, not that an override works.
+  **It also incidentally proved `Persistent=true` on the timer.** The node was off from
+  01:01:23Z to 07:56:05Z and so MISSED the 02:00 window entirely; the run fired at 08:09:29,
+  ~13 min after boot, as a catch-up. On a laptop that is power-keyed off by hand most days,
+  that setting is the difference between a missed backup and a late one — and this is the
+  first time it has been observed doing its job on a real miss.
+  Verified by (all five):
+    journalctl -u nexus-backup.service   -> `off-box OK: 4 files ... on gdrive2`, exit 0
+    systemctl show ... Result/ExecMainStatus -> success / 0
+    systemctl list-timers nexus-backup   -> LAST 08:09:29, NEXT 2026-08-05 00:02:15
+    grep offbox ~/nexus-backups/20260804-080929Z/MANIFEST.txt
+                                         -> gdrive2:nexus-backups/20260804-080929Z/ (4 files)
+    rclone listremotes                   -> gdrive:, gdrive2:  (both, per pending step 8)
+  **What this does NOT establish — and the backup handler is one step AHEAD of the drift
+  one, so keep the two straight.** `nexus-backup-failure.service` was added the same night
+  in 767abd9, deliberately BEFORE the swap, so the riskiest change was made with an alert
+  already in place.
+    - **DONE — the handler's output is proven.** It was started directly on 2026-08-03 at
+      23:38:49 and ran clean (`Deactivated successfully`), printing usable text: it leads
+      with the distinction that actually matters at 3am (local dump failed = no backup at
+      all, vs off-box copy failed = local is fine but this run never left the laptop), and
+      it names the `.ok` marker as the arbiter. This is the drift detector's outstanding
+      "step 1", already done here.
+    - **NOT DONE — the `OnFailure=` wiring has never fired.** There is no failure anywhere
+      in `nexus-backup.service`'s journal, so systemd has never had cause to invoke it; the
+      23:38:49 run was a manual `systemctl start`, which exercises the handler but NOT the
+      wiring. The first real failure is still the test.
+    - Stale text worth fixing on the next pass: the handler lists "rclone shared client_id
+      retired" FIRST among likely causes. After this migration that is no longer the
+      leading suspect — token expiry or revocation on the new client is.
 - **Drift detector INSTALLED, and its first unattended run PROVEN (2026-08-03).** Units
   copied to `/etc/systemd/system/` and `nexus-drift.timer` enabled at 22:54; backend
   restarted 22:55:10 (after `drift.py`'s 21:57:34 mtime, so the new code is genuinely in
