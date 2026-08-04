@@ -31,12 +31,16 @@ export async function listTenants() {
   } catch (e) { return { ok: false, error: String(e), data: null }; }
 }
 
-export async function createTenant({ name, admin_email, theme_color, subdomain, site_html, country }) {
+export async function createTenant({ name, admin_email, theme_color, logo, subdomain, site_html, country }) {
   try {
     const r = await authedFetch(`${API_BASE}/api/tenants/`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, admin_email, theme_color, subdomain, site_html, country: country || 'India' }),
+      // `logo` is sent only when set. Omitting it lets the model default ('🏢')
+      // apply, rather than writing an empty string that would render as a blank
+      // tile. This argument was missing entirely until 2026-08-04, which is why
+      // the picker's choice never survived a refresh.
+      body: JSON.stringify({ name, admin_email, theme_color, subdomain, site_html, country: country || 'India', ...(logo ? { logo } : {}) }),
     });
     const data = await r.json().catch(() => ({}));
     return { ok: r.ok, status: r.status, data };

@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Nav from '@/components/Nav';
 import LightningRing from '@/components/LightningRing';
-import { listTenants, createTenant, deleteTenant } from '@/lib/api';
+import { listTenants, createTenant, deleteTenant, infraMetrics } from '@/lib/api';
 import { useRequireSuperAdmin } from '@/lib/guards';
 
 const CSS = `
@@ -48,8 +48,19 @@ const CSS = `
 .p-ten .tcard .nm{font-weight:700;font-size:15px}.p-ten .tcard .sub{font-family:'JetBrains Mono';font-size:10.5px;color:var(--dim);margin-top:2px}
 .p-ten .tcard .meta{display:flex;gap:14px;font-family:'JetBrains Mono';font-size:10px;color:var(--dim);margin-bottom:14px}
 .p-ten .tcard .meta b{color:#cfe8ff;font-weight:500}
-.p-ten .tcard .st{display:inline-flex;align-items:center;gap:6px;font-family:'JetBrains Mono';font-size:9.5px;letter-spacing:.1em;color:var(--green);text-transform:uppercase}
-.p-ten .tcard .st i{width:6px;height:6px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green)}
+.p-ten .tcard .st{display:inline-flex;align-items:center;gap:6px;font-family:'JetBrains Mono';font-size:9.5px;letter-spacing:.1em;text-transform:uppercase}
+/* Dot inherits the label's colour via currentColor, so the two can never
+   disagree — a state added to STATUS_UI without a colour rule shows grey text
+   AND a grey dot, rather than grey text beside a stale green dot. */
+.p-ten .tcard .st i{width:6px;height:6px;border-radius:50%;background:currentColor;box-shadow:0 0 8px currentColor;flex:none}
+.p-ten .tcard .st.ok{color:var(--green)}
+.p-ten .tcard .st.prov{color:#FEBC2E}
+.p-ten .tcard .st.prov i{animation:stPulse 1s ease-in-out infinite}
+/* Unknown is deliberately unlit: no glow, so it reads as absence of
+   information rather than as a dim health state. */
+.p-ten .tcard .st.unk{color:#8a94a6}
+.p-ten .tcard .st.unk i{box-shadow:none}
+@keyframes stPulse{0%,100%{opacity:1}50%{opacity:.25}}
 .p-ten .tcard.dying{border-color:rgba(255,90,110,.7);animation:dieShake .5s ease infinite;opacity:.75}
 @keyframes dieShake{0%,100%{transform:translateX(0)}25%{transform:translateX(-3px)}75%{transform:translateX(3px)}}
 .p-ten .cardacts{display:flex;gap:8px;align-items:center;margin-top:12px}
@@ -111,6 +122,56 @@ const SEED = [
 ];
 const EMOJI = ['🏢', '🛡️', '🚀', '⚙️', '🧬', '🔒', '🌐', '⚡'];
 
+// Maps Tenant.status (backend/tenants/models.py:15) to what the card shows.
+//
+// READ THIS BEFORE TRUSTING THE GREEN DOT. `status` is Django's PROVISIONING
+// RECORD, not live pod health. It is written in exactly two places
+// (serializers.py:45,52 -> "provisioning", serializers.py:77 -> "active") and
+// nothing ever re-reads the cluster to keep it current. So "active" means
+// "provisioning finished without raising", NOT "the pods are healthy right
+// now" — a tenant whose pods are CrashLoopBackOff still reads active. Live pod
+// health lives in the infra/ endpoints, which this page does not call.
+//
+// It is also a free-text CharField with no `choices`, and there is NO "failed"
+// value: if provision_tenant_namespace() raises, status is simply never
+// advanced past "provisioning". A card stuck on PROVISIONING therefore means
+// EITHER in-flight OR failed, and the two are indistinguishable from here.
+// That ambiguity is real and is surfaced rather than smoothed over.
+const STATUS_UI = {
+  active:       { cls: 'ok',   label: 'Active',
+                  title: 'Provisioning completed. NOT a live pod-health check.' },
+  provisioning: { cls: 'prov', label: 'Provisioning',
+                  title: 'Provisioning started and has not completed. Either still running, or it failed — the backend records no distinct failed state.' },
+};
+// Anything absent, empty or unrecognised -> UNKNOWN and grey. Never green.
+const STATUS_UNKNOWN = { cls: 'unk', label: 'Unknown',
+                         title: 'No status reported by the backend (demo-mode card, or a field this UI does not recognise).' };
+const statusUi = (s) => STATUS_UI[String(s || '').toLowerCase()] || STATUS_UNKNOWN;
+
+// Live pod counts come from /api/infra/metrics, NOT from /api/tenants/.
+// That endpoint already returns tenants[] keyed by schema with a per-pod phase
+// list, so this needs no backend change and no extra kubectl call.
+//
+// Why not fold it into /api/tenants/: that endpoint is the tenant REGISTRY and
+// its source of truth is Postgres. Adding a cluster read would make listing and
+// DELETING tenants depend on k3s being reachable — on a node that is power-keyed
+// off most days. Keeping them separate means a cluster outage degrades this
+// badge to "—" while the registry still works.
+//
+// Renders running/total when they disagree, so a CrashLoopBackOff or Pending pod
+// is visible instead of being rounded away. `null` means NOT KNOWN (metrics call
+// failed, or this is a demo card with no schema) and must render as "—" — never
+// as a number. The old code did `pods: t.pods || 2`, where `pods` was never
+// serialised at all, so every card printed a hardcoded 2 forever.
+function podCell(counts, schema) {
+  if (!counts || !schema || !counts[schema]) return { text: '—', title: 'No live pod data (metrics unavailable, or this is a demo card).' };
+  const { running, total, phases } = counts[schema];
+  return {
+    text: running === total ? String(total) : `${running}/${total}`,
+    title: `${running} Running of ${total} pod(s) in the namespace: ${phases.join(', ')}`,
+  };
+}
+
 export default function TenantsPage() {
   useRequireSuperAdmin();
   const [name, setName] = useState('Umbrella Corp');
@@ -119,6 +180,8 @@ export default function TenantsPage() {
   const [logo, setLogo] = useState('🛡️');
   const [html, setHtml] = useState('<h1>Welcome to Umbrella Corp</h1><p>Our isolated tenant, live on NEXUS.</p>');
   const [tenants, setTenants] = useState(SEED);
+  // null = pod counts NOT KNOWN yet (or the metrics call failed). Never {}.
+  const [podCounts, setPodCounts] = useState(null);
   const [running, setRunning] = useState(false);
   const [modal, setModal] = useState(null);
   const [backend, setBackend] = useState('checking'); // live | demo
@@ -180,13 +243,48 @@ export default function TenantsPage() {
           setTenants(res.data.map((t) => ({
             id: t.id, schema: t.schema_name,
             n: t.name, s: (t.subdomain || t.schema_name || 'tenant') + '.orcanexus.online',
-            e: '🏢', c: t.theme_color || '#22E0FF', pods: t.pods || 2, html: t.site_html || `<h1>${t.name}</h1>`,
+            // Was hardcoded '🏢' — that, plus the value never being sent, is
+            // what made the picker look broken. Falls back to the building only
+            // when the backend genuinely has nothing (pre-migration rows).
+            e: t.logo || '🏢', c: t.theme_color || '#22E0FF', html: t.site_html || `<h1>${t.name}</h1>`,
+            // Carried through RAW, with no `|| 'active'` fallback. A missing
+            // status must render as UNKNOWN, never as green — the whole reason
+            // this field got wired up is that the card used to claim "Running"
+            // unconditionally.
+            status: t.status,
           })));
         }
       } else {
         setBackend('demo');
       }
     })();
+  }, []);
+
+  // Live pod counts, fetched independently of the tenant list so that a
+  // metrics/cluster failure degrades this ONE badge to "—" instead of taking
+  // the registry down with it. On failure podCounts stays null on purpose —
+  // there is no {} fallback, because an empty map would render "—" for a
+  // reachable cluster and a broken one identically without saying which.
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      const res = await infraMetrics();
+      if (cancelled) return;
+      if (!res.ok || !res.data || !Array.isArray(res.data.tenants)) { setPodCounts(null); return; }
+      const map = {};
+      for (const t of res.data.tenants) {
+        const phases = (t.pods || []).map((p) => p.status);
+        map[t.schema] = {
+          running: phases.filter((p) => p === 'Running').length,
+          total: phases.length,
+          phases,
+        };
+      }
+      setPodCounts(map);
+    };
+    load();
+    const id = setInterval(load, 15000);   // pods move; a frozen number is a lie
+    return () => { cancelled = true; clearInterval(id); };
   }, []);
 
   const setStep = (i, cls) => { const el = document.getElementById('st' + i); if (el) el.className = 'step' + (cls ? ' ' + cls : ''); const ic = el?.querySelector('.ic'); if (ic) ic.innerHTML = cls === 'run' ? '<span class="spinner"></span>' : cls === 'done' ? '✓' : (i + 1); };
@@ -200,7 +298,7 @@ export default function TenantsPage() {
     const shortSub = sub.split('.')[0];
 
     // fire the real backend call in parallel (non-blocking for the animation)
-    const apiPromise = createTenant({ name, admin_email: email, theme_color: color, subdomain: shortSub, site_html: html });
+    const apiPromise = createTenant({ name, admin_email: email, theme_color: color, logo, subdomain: shortSub, site_html: html });
 
     let i = 0;
     const next = () => {
@@ -214,7 +312,16 @@ export default function TenantsPage() {
     };
     const finish = async () => {
       const api = await apiPromise;
-      const newTenant = { n: name, s: sub, e: logo, c: color, pods: 2, html };
+      // Take the status the backend actually returned. On a failed/unreached
+      // call there is no status, so the card shows UNKNOWN — which is the
+      // truth, and matches the "demo mode" line logged just below.
+      // No `pods` here — the count comes from the metrics poll, which picks this
+      // tenant up on its next tick. Until then the card shows "—", which is
+      // accurate: the pods genuinely are not up yet.
+      // Prefer the logo the backend echoed back — that is proof it persisted.
+      // Falling back to local `logo` keeps the optimistic card correct in demo
+      // mode, where nothing was saved anywhere.
+      const newTenant = { n: name, s: sub, schema: api.data && api.data.schema_name, e: (api.data && api.data.logo) || logo, c: color, html, status: api.data && api.data.status };
       setTenants((prev) => [newTenant, ...prev]);
       if (api.ok) { setBackend('live'); logLine('<span class="g">✓ backend confirmed</span> · tenant persisted'); }
       else { logLine('<span class="d">(demo mode — backend not reached, tenant added locally)</span>'); }
@@ -269,8 +376,13 @@ export default function TenantsPage() {
               <div className="top" onClick={() => setModal(t)} style={{ cursor: 'pointer' }}>
                 <div className="logo" style={{ background: t.c + '22', color: t.c }}>{t.e}</div>
                 <div><div className="nm">{t.n}</div><div className="sub">{t.s}</div></div></div>
-              <div className="meta"><span>PODS <b>{t.pods}</b></span><span>SCHEMA <b>isolated</b></span><span>TLS <b>on</b></span></div>
-              <div className="st"><i />Running</div>
+              <div className="meta">
+                <span title={podCell(podCounts, t.schema).title}>PODS <b>{podCell(podCounts, t.schema).text}</b></span>
+                <span>SCHEMA <b>isolated</b></span><span>TLS <b>on</b></span>
+              </div>
+              <div className={'st ' + statusUi(t.status).cls} title={statusUi(t.status).title}>
+                <i />{statusUi(t.status).label}
+              </div>
               <div className="cardacts">
                 <a className="go" href={'https://' + t.s} target="_blank" rel="noreferrer">Visit ↗</a>
                 {t.id ? <button className="del" onClick={() => { setConfirm(t); setTyped(''); }}>Delete</button> : null}

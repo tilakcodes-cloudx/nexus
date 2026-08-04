@@ -14,7 +14,7 @@ class TenantSerializer(serializers.ModelSerializer):
         model = Tenant
         fields = [
             'id', 'schema_name', 'name', 'admin_email',
-            'theme_color', 'country', 'status', 'created_on',
+            'theme_color', 'logo', 'country', 'status', 'created_on',
             'subdomain', 'site_html', 'username', 'password',
         ]
         read_only_fields = ['id', 'schema_name', 'status', 'created_on']
@@ -39,7 +39,10 @@ class TenantSerializer(serializers.ModelSerializer):
 
         if existing:
             # ---- REDEPLOY: update this tenant's site, then re-provision ----
-            for field in ('name', 'admin_email', 'theme_color', 'country', 'site_html'):
+            # 'logo' belongs here for the same reason 'theme_color' does — a
+            # redeploy that changes the icon must persist it, not silently keep
+            # the old one while the form shows the new pick.
+            for field in ('name', 'admin_email', 'theme_color', 'logo', 'country', 'site_html'):
                 if field in validated_data:
                     setattr(existing, field, validated_data[field])
             existing.status = "provisioning"
