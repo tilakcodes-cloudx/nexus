@@ -2,9 +2,9 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   annotations:
-    deployment.kubernetes.io/revision: "4"
+    deployment.kubernetes.io/revision: "5"
   creationTimestamp: "2026-07-19T13:34:38Z"
-  generation: 4
+  generation: 5
   labels:
     app.kubernetes.io/managed-by: terraform
     app.kubernetes.io/part-of: nexus
@@ -12,7 +12,7 @@ metadata:
     nexus.io/tenant: ssmrv
   name: ssmrv-app
   namespace: tenant-ssmrv
-  resourceVersion: "400880"
+  resourceVersion: "407886"
   uid: 221fc3b9-dc87-495b-9045-88339f999348
 spec:
   progressDeadlineSeconds: 600
@@ -51,7 +51,7 @@ spec:
           periodSeconds: 10
           successThreshold: 1
           timeoutSeconds: 1
-        name: app
+        name: ssmrv-app
         ports:
         - containerPort: 8080
           name: http
@@ -122,19 +122,19 @@ spec:
 status:
   availableReplicas: 2
   conditions:
-  - lastTransitionTime: "2026-08-02T06:44:03Z"
-    lastUpdateTime: "2026-08-02T11:03:16Z"
-    message: ReplicaSet "ssmrv-app-84f7bb7d56" has successfully progressed.
-    reason: NewReplicaSetAvailable
-    status: "True"
-    type: Progressing
   - lastTransitionTime: "2026-08-04T16:55:14Z"
     lastUpdateTime: "2026-08-04T16:55:14Z"
     message: Deployment has minimum availability.
     reason: MinimumReplicasAvailable
     status: "True"
     type: Available
-  observedGeneration: 4
+  - lastTransitionTime: "2026-08-02T06:44:03Z"
+    lastUpdateTime: "2026-08-04T20:19:47Z"
+    message: ReplicaSet "ssmrv-app-68c8b594d8" has successfully progressed.
+    reason: NewReplicaSetAvailable
+    status: "True"
+    type: Progressing
+  observedGeneration: 5
   readyReplicas: 2
   replicas: 2
   terminatingReplicas: 0

@@ -164,13 +164,30 @@ for vol in ('site', 'tmp', 'nginx-cache'):
     check_inert(f"volumeMount {vol}", by_name(emit_ctr['volumeMounts'], vol),
                 by_name(live_ctr['volumeMounts'], vol))
 
-# --- the ONE field deliberately different until step 2 ---------------------
-print("\n=== the known step-2 gap (deliberate, not a defect) ===")
-check("live container is still named 'app'", live_ctr['name'], 'app')
-check("emitted container is named 'ssmrv-app'", emit_ctr['name'], 'ssmrv-app')
-print("        ^ containers merge on `name`, so patching TODAY would ADD a second")
-print("          container rather than replace one. Step 2 renames the live one")
-print("          via Terraform, while Terraform still owns it.")
+# --- the field that step 2 existed to close --------------------------------
+print("\n=== container name: the step-2 gap, now CLOSED ===")
+# Until step 2 (applied 2026-08-04) the live container was named `app` while the
+# provisioner emits `{schema}-app`. Containers merge on `name`, so a patch would
+# have ADDED a second container rather than replacing one, and the two would then
+# fight over port 8080. Terraform renamed it while Terraform still owned the
+# object, which is what makes Django's first patch inert.
+#
+# This assertion is the regression guard: if either name drifts again, the wedge
+# comes back, and it comes back SILENTLY — the patch succeeds, the Deployment
+# object is valid, and only the second container crashes.
+check("live container name", live_ctr['name'], 'ssmrv-app')
+check("emitted container name", emit_ctr['name'], 'ssmrv-app')
+check("names MATCH -> patch replaces in place, does not add", emit_ctr['name'], live_ctr['name'])
+
+# The whole claim in one assertion, rather than 17 field comparisons that a
+# reader has to add up. If the ENTIRE emitted container and pod spec are subsets
+# of the live ones, then every field the patch carries already holds that value
+# live — which is exactly what "the patch is inert" means.
+print("\n=== THE CLAIM, in one assertion: Django's patch is INERT ===")
+check_inert("whole container is a subset of live", emit_ctr, live_ctr)
+check_inert("whole pod spec is a subset of live",
+            {k: v for k, v in emit_pod.items() if k != 'containers'},
+            {k: v for k, v in live_pod.items() if k != 'containers'})
 
 # ---------------------------------------------------------------------------
 print("\n=== hardening present in its own right (not just 'matches baseline') ===")

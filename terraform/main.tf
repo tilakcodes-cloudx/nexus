@@ -182,7 +182,14 @@ resource "kubernetes_deployment" "tenant_app" {
         }
 
         container {
-          name  = "app"
+          # "${each.key}-app", NOT "app". Terraform is handing this workload to
+          # the Django provisioner (nexus-ops/SSMRV-WORKLOAD-HANDOFF.md), and
+          # Django names its container "{schema}-app". A strategic-merge patch
+          # merges containers on `name`, so a mismatch here does not replace the
+          # container — it ADDS a second one, which then fights the first for
+          # port 8080 and CrashLoopBackOffs. Renaming it while TERRAFORM still
+          # owns the object is what makes Django's first patch inert.
+          name  = "${each.key}-app"
           image = each.value.image
 
           # The image is digest-pinned, so Always costs one registry HEAD per

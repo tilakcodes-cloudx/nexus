@@ -15,7 +15,17 @@ tenant that passes the CI gate today, and it would have happened as a *side effe
 state migration rather than as a decision. A converges upward: the other seven tenants
 inherit the hardening at their next redeploy.
 
-**STATUS: Step 0 only. Nothing has been migrated.**
+**STATUS: steps 0, 1 and 2 DONE. The workload has NOT been handed over yet** — Terraform
+still owns all five ssmrv workload resources. Step 2 aligned the live container name so
+that when the handover happens, Django's patch is inert; it did not move ownership.
+
+**NEXT: Step 3 (re-point the CI security gate).** It is a PREREQUISITE for step 4, not a
+follow-up — see finding 2.
+
+**DO NOT restart nexus-backend yet.** The hardened provisioner is committed but not
+loaded. Step 2 disarmed the ssmrv wedge; the OTHER SEVEN tenants are still armed for the
+ordering hazard below, and a restart makes an ordinary UI redeploy of any of them take
+that tenant down for several seconds.
 
 ---
 
@@ -296,6 +306,70 @@ maxUnavailable 0) — zero downtime.
 blocks behind `# (N unchanged … hidden)`. That is what let the helpinghearts drift sit
 open for a session.
 
+### Step 2 RESULT — applied 2026-08-04 20:17, CLEAN
+
+Backup: `terraform/main.tf.bak-20260804-201645-prealign`.
+
+Pre-flight established the blast radius before editing: of the five `app` occurrences in
+main.tf, **only line 185 is a container name**. Lines 157, 164 and 325 are the `app`
+LABEL — what the Service selector and the deployment selector key on — and were
+untouched, which is why the Service kept routing throughout. The HPA targets the
+Deployment by name, also unchanged.
+
+**Plan reviewed leaf-by-leaf from `terraform show -json`, and it was exactly one leaf:**
+
+    kubernetes_deployment.tenant_app["ssmrv"]
+      actions:       ['update']      <- in place, not replace
+      replace_paths: []              <- nothing forces recreation
+      .spec[0].template[0].spec[0].container[0].name
+          'app'  ->  'ssmrv-app'
+
+    TOTAL CHANGED LEAVES: 1     deletes: 0   creates: 0   replace_paths set: 0
+
+Cleaner than the helpinghearts relabel, which had 7 leaves and one of them inside `spec`
+rather than `metadata`. **The prose summary had hidden 26 blocks behind
+`# (N unchanged … hidden)`** — the JSON walk is what makes "one leaf" a fact instead of
+a hope.
+
+Applied from the saved plan per hard rule #3. A second invocation was correctly refused
+with `Error: Saved plan is stale` rather than double-applying; the plan file was then
+deleted.
+
+Verified after (all seven):
+
+    kubectl rollout status deploy/ssmrv-app   -> successfully rolled out
+    pods                                      -> 2/2, ONE container each, named
+                                                 ssmrv-app, 0 restarts
+    replicasets                               -> new RS 2/2, all FOUR old RSs at 0
+    8/8 tenants through Traefik               -> 200
+    ssmrv content                             -> "<h1>Welcome to SSMRV</h1>…" (its own
+                                                 page, not stock nginx)
+    terraform plan -detailed-exitcode         -> 0, "No changes"
+    manage.py check_drift                     -> signal1 CLEAN, signal2 CLEAN, exit 0
+
+**Independent confirmation the apply did only what the plan said:** the refreshed live
+Deployment differs from the Step 0 baseline by **exactly one line of pod spec**
+(`name: app` → `name: ssmrv-app`). Nothing else in the pod spec moved.
+
+**`ssmrv-handoff-baseline/deploy.yaml` was REFRESHED to the post-step-2 object.** Its
+purpose is "the object Django's patch must be inert against", and that object changed —
+a stale baseline would make the step-5 diff meaningless. The Step 0 version is preserved
+in git at commit 7640149; it was never the thing being protected, the *comparison* was.
+
+`test-provisioner-spec.py` went **46 → 49** and its step-2 section INVERTED: it used to
+assert the gap existed (`live container is still named 'app'`), it now asserts the gap is
+closed and the names match. That assertion is the regression guard — **if either name
+drifts again the wedge returns SILENTLY**: the patch succeeds, the Deployment stays
+valid, and only the second container crashes.
+
+Two checks were added that state the whole claim in one line instead of asking a reader
+to add up 17 field comparisons:
+
+    whole container is a subset of live   -> PASS
+    whole pod spec is a subset of live    -> PASS
+
+That is what "Django's patch is inert" means, asserted directly.
+
 ## STEP 3 — Re-point the security gate (BEFORE the handoff)
 
 Add a CI step that renders the provisioner's Deployment to YAML and scans it with
@@ -486,4 +560,9 @@ request and would hold a worker for the length of a rollout.
   backend restart. Two test-design traps recorded (post- vs pre-admission equality;
   Kubernetes quantity normalisation).
 - **2026-08-04** — ORDERING HAZARD recorded. Found by asking what a backend restart would
-  arm, not by any test. Step 2 is still the next action; nothing about it changes.
+  arm, not by any test.
+- **2026-08-04** — Step 2 APPLIED (commit pending), one changed leaf, zero downtime, plan
+  back to clean and drift CLEAN. The ssmrv half of the second-container wedge is now
+  disarmed; the other seven remain armed until their rollout is planned. Baseline
+  deploy.yaml refreshed to the post-step-2 object; spec test 46 -> 49 with its step-2
+  assertion inverted into a regression guard.
