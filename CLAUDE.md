@@ -59,12 +59,89 @@ to it.** The controller logged a clean start. Chain EXISTENCE was mistaken for e
 which is the same failure as the PodMonitor note below and hard rule #2. **Only a
 settled-pod probe detects this.** That probe should become periodic; nothing else can see it.
 
-**Fix not attempted.** The likely move is forcing a full resync by restarting k3s, but on
-a single-node cluster that restarts the control plane and every tenant pod — a
-platform-wide event that needs a human decision, not a side effect of a diagnosis.
-Diagnostic dump kept out of git (scratchpad, 536 lines); re-create with
-`sudo iptables-save -c`. `ipset` is NOT installed on this box — k3s bundles one at
-`/var/lib/rancher/k3s/data/current/bin/ipset` (needs sudo for the netlink call).
+**OBJECT CHURN WILL NOT FIX THIS — PROVEN, not predicted (2026-08-04).** Do not waste a
+maintenance window deleting and recreating the eight tenant NetworkPolicies. A throwaway
+namespace + pod + deny-all policy (`npsync-test`, since torn down) was created as the
+strongest possible resync trigger, and iptables was dumped while it was live:
+  - a `KUBE-NWPLCY-*` chain for it **DID** appear, correctly formed — 1 rule, the NFLOG
+    line, no ACCEPTs, which is right for a deny-all. Chain count 10 -> 11.
+  - **every other policy chain's hash was REBUILT too** (`rahul` moved
+    `2KUCGYCXWSTK2WHC` -> a new hash, etc). kube-router tore down and rebuilt the whole
+    policy-chain set within 95s of the new object.
+  - and STILL: **0** `KUBE-POD-FW-*` chains, **0** rules in `KUBE-ROUTER-FORWARD`, **0**
+    `-j KUBE-NWPLCY` jumps, **0** packets on every policy rule.
+So kube-router does half its job flawlessly and in real time, and the other half not at
+all, silently. The watch/sync path is healthy; the per-pod firewall path never runs.
+
+**The ipsets ARE populated — "kube-router cannot see pods" is REFUTED.**
+`sudo /var/lib/rancher/k3s/data/current/bin/ipset list KUBE-DST-S267FLV7VIB5YQ4Y` returned
+2 members, `10.42.0.232` and `10.42.0.233` — the CURRENT ssmrv pods, created that same
+afternoon. Selector resolution is accurate and fresh.
+**But note the distinction, it is the whole reason that test was not conclusive:** ipsets
+are built from CLUSTER-WIDE pod listings, while the per-pod firewall chains are built only
+for pods kube-router considers LOCAL TO THIS NODE. Different code paths. Populated ipsets
+rule out "cannot see pods at all"; they do NOT rule out "cannot decide which pods are mine".
+
+**LEADING HYPOTHESIS — the node's Kubernetes identity is DUAL-STACK on a SINGLE-STACK
+cluster, and it is not even stable. Well-supported, NOT proven.**
+Proven facts:
+  - The node registers **TWO** InternalIPs: `192.168.31.131` **and** an IPv6 address.
+  - The cluster is **IPv4-only**: `podCIDR = 10.42.0.0/24`, `podCIDRs` has ONE entry, and
+    every pod has only an IPv4 podIP.
+  - That IPv6 address is `2409:...:e0ee:42d`, and on `wlp2s0` it is marked
+    **`scope global temporary dynamic`** with `valid_lft 38746sec` — an **RFC 4941 privacy
+    address**. It ROTATES BY DESIGN and expires in ~10.7h.
+  - **The node's identity is not stable across boots.** The node-exporter entry under Known
+    issues recorded `InternalIP = 192.168.31.100` on 2026-08-03. It is `192.168.31.131`
+    today. Both addresses are live on `wlp2s0`; k3s picks one at startup.
+The inference: kube-router v2 is dual-stack aware, so an IPv6 InternalIP makes it attempt
+per-family setup. With no IPv6 podCIDR that path is inconsistent, and the per-pod chains
+are exactly the per-family work that would be skipped — while the policy chains and ipsets,
+built from API objects, complete fine. Matches every observation INCLUDING the silence.
+**This is what explains the intermittency nobody could date:** the IPv6 privacy address
+rotates and the IPv4 flips between `.100` and `.131`, so the node registers differently on
+different boots. Isolation genuinely worked on 2026-08-03 and genuinely does not now.
+**NOT PROVEN.** Nobody has shown kube-router aborting for this reason; that needs its debug
+logging or the experiment below. Do not write this up as the cause without that.
+
+**CONSEQUENCE FOR THE FIX — a bare `systemctl restart k3s` is now the LIKELY-TO-FAIL
+option, not a coin flip.** It re-runs the same code against the same inputs and may simply
+re-register a fresh temporary IPv6, reproducing the bug. The targeted form changes the
+INPUT:
+    sudo mkdir -p /etc/rancher/k3s
+    echo 'node-ip: 192.168.31.131' | sudo tee /etc/rancher/k3s/config.yaml
+    sudo systemctl restart k3s
+(there is no `/etc/rancher/k3s/config.yaml` today, and `k3s.service.env` is 0 bytes, so
+this creates the file rather than editing one.)
+**REAL CAVEAT, decide before running: `192.168.31.131` is DHCP-assigned.** If the router
+later hands out a different address, a pinned `node-ip` that is not on the interface stops
+k3s starting cleanly — trading an intermittent isolation failure for a possible hard boot
+failure on a laptop that reboots daily. **Get a DHCP reservation on the router first.**
+**Prediction to check afterwards, not a claim:** this may also fix the node-exporter scrape
+that times out against `192.168.31.100` — a target registered when the node had a different
+identity. See the node-exporter entry under Known issues.
+
+**Blast radius of the restart, measured rather than assumed (2026-08-04):**
+`KillMode=process` + `Delegate=yes`, and the containerd-shims run at `ppid=1` (already
+re-parented to init), so tenant CONTAINERS are designed to survive a k3s restart. What
+definitely goes away for ~15-30s (k3s took 23s from process start to containers ready on
+the 16:54 boot): the API server, so kubectl, HPA scaling, UI tenant create/delete, the
+drift detector's signal 2, and the backend's `/api/infra/*` endpoints. Postgres and Redis
+are untouched (docker's own containerd, `ppid=1`, independent of k3s).
+**Honest limit:** this could NOT be confirmed from history. CLAUDE.md previously explained
+Traefik's restart count as "18 boots + one in-boot k3s stop/start = 19"; that arithmetic
+does not reproduce — restartCount is **24 against 26 boots** since pod creation, i.e.
+slightly FEWER restarts than boots. There has been no in-boot k3s restart recently
+(`NRestarts=0`) to isolate cleanly, so the earlier "+1" claim is unverifiable and may have
+been a `k3s-killall.sh` rather than a `systemctl restart`. If the mechanism is wrong, all 8
+tenants drop for ~30-45s (k3s startup + the measured 7.16s cold start).
+
+**Diagnostic artefacts** kept out of git (scratchpad, 536 and 538 lines); re-create with
+`sudo iptables-save -c`. **`ipset` is NOT installed on this box** — k3s bundles one at
+`/var/lib/rancher/k3s/data/current/bin/ipset` (needs sudo for the netlink call). Useful
+greps: `-c 'KUBE-POD-FW'` (expect 0 while broken), `-cE '^\[.*\] -A KUBE-ROUTER-FORWARD '`
+(expect 0), `-cE '\-j KUBE-NWPLCY'` (expect 0). When comparing two dumps, STRIP the
+`[pkts:bytes]` prefix first or the diff is pure noise.
 
 ## STOPPED HERE (2026-08-03)
 **Phase 1 is CLOSED. Phase 6's CI half is CLOSED; its ISOLATION half is CURRENTLY NOT
@@ -725,6 +802,17 @@ Terraform state — reconcile when it happens.
     - **From the host both addresses answer 200**: `curl http://192.168.31.100:9100/metrics`
       and `http://192.168.31.131:9100/metrics` both succeed. Both IPs are live on `wlp2s0`
       and the k8s node InternalIP is registered as `192.168.31.100`.
+      **UPDATE 2026-08-04: the node InternalIP is now `192.168.31.131`, NOT `.100`.** It
+      moved without anyone changing anything — both addresses are live on `wlp2s0` and k3s
+      picks one at startup, so **the node's identity is unstable across boots.** That makes
+      a scrape target registered on one boot wrong on the next, which is a far better
+      explanation for this timeout than anything about node-exporter itself, and it fits
+      "reachable from the host, times out from inside the pod".
+      **Do not investigate this in isolation** — it is probably the same root condition as
+      the cross-tenant isolation failure at the top of this file (the node also registers a
+      rotating IPv6 privacy address as a second InternalIP). Pinning `node-ip` is proposed
+      there; if that lands, **re-check this target before doing any other work here**, and
+      treat a fix as a prediction confirmed rather than a coincidence.
     - So it is reachable from the node but times out from inside the Prometheus pod. That
       points at pod -> host-IP networking (flannel/cni routing), NOT at node-exporter being
       broken. **Do not start by restarting node-exporter — it is not the thing that is
