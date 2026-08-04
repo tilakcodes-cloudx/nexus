@@ -41,7 +41,18 @@ TFSTATE_FILE="${TFSTATE_FILE:-/home/orcab/nexus/terraform/nexus.tfstate}"
 # Nothing below is backend-specific: `rclone copy` and `rclone ls` take the same
 # arguments for drive as for s3, and no --s3-* / --endpoint / provider flag is
 # passed anywhere in this script. Retargeting is a remote-name change only.
-RCLONE_REMOTE="${RCLONE_REMOTE:-gdrive}"
+# CUTOVER 2026-08-04: gdrive -> gdrive2. `gdrive` used rclone's SHARED Google
+# Drive client_id, which Google is retiring during 2026 — every run printed a
+# NOTICE saying so, and when it goes the off-box leg fails. `gdrive2` is the
+# same Drive account and the same `scope=drive.file`, but on a DEDICATED OAuth
+# client_id. Proven before this line changed: a full backup run with
+# RCLONE_REMOTE=gdrive2 as an env override landed 4/4 files with zero
+# retirement notices (20260804-005335Z).
+# ROLLBACK is this one word — `[gdrive]` is still in rclone.conf, untouched.
+# Do not delete it until the 14-day retention window has rolled over, or the
+# older off-box backups become unreadable: with scope=drive.file each remote
+# can only see files IT created, so gdrive2 cannot see gdrive's uploads.
+RCLONE_REMOTE="${RCLONE_REMOTE:-gdrive2}"
 RCLONE_PATH="${RCLONE_PATH:-nexus-backups}"
 RCLONE_BIN="${RCLONE_BIN:-/home/orcab/.local/bin/rclone}"
 RCLONE_CONF="${RCLONE_CONF:-/home/orcab/.config/rclone/rclone.conf}"
