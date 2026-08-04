@@ -687,6 +687,14 @@ Terraform state — reconcile when it happens.
       still-in-retention backup taken before the cutover. The last gdrive upload was
       `20260804-001359Z`; 14-day retention rolls past it around **2026-08-18**, and only
       then is the old remote safe to drop.
+      **STILL PENDING as of 2026-08-04 — re-verified, not assumed:** `rclone listremotes`
+      returns `gdrive:` and `gdrive2:`, and the oldest local run still in retention is
+      `20260802-214137Z`, i.e. pre-cutover. Nothing has changed; the date gate holds.
+      **When you do it, the failure mode is now LOUD rather than silent** — a slip that
+      removes `[gdrive2]` fails the very next backup with a FATAL line naming the remote
+      it looked for and listing what is actually configured (see the closed skip-not-fail
+      gap above). That is the specific hazard the 2026-08-04 work was done to cover, and
+      it is also the first entry in the failure handler's likely-causes list.
     - **Rollback is one word** — edit the default back, or set `RCLONE_REMOTE=gdrive` in
       the environment. Both verified to resolve correctly.
     - **Zero retirement notices on gdrive2, with a control** — the NOTICE grep was proven
@@ -703,20 +711,32 @@ Terraform state — reconcile when it happens.
       4-file backup set, both remotes' config shape (secrets redacted), the step-8
       procedure with its "verify `[gdrive2]` survived" check, and the skip-not-fail gap
       below. Backup: `GDRIVE-SETUP.md.bak-20260804-*`.
-    - **A GAP FOUND WHILE SWEEPING THAT DOC — a missing remote does NOT fail the run.**
-      backup-nexus.sh's off-box block is `if <remote configured>; then ... else log
-      SKIPPED; fi`. A revoked *token* fails loudly (`rclone copy` errors -> `fail`), but a
-      remote that is absent, renamed, or typo'd in `RCLONE_REMOTE` takes the else branch:
-      it logs `off-box: SKIPPED` and `THIS BACKUP EXISTS ONLY ON THIS DISK`, writes
-      `offbox: NOT CONFIGURED — local only` to the manifest, and **exits 0 with `.ok`
-      written**. So the run counts as a success, the timer stays green, and the OnFailure
-      handler never fires. **This is live right now and matters for step 8**, which
-      involves editing rclone.conf: a slip that removes `[gdrive2]` instead of `[gdrive]`
-      silently downgrades every future run to local-only. The script is loud in the
-      journal, so this is not silent-silent — but nothing FAILS, and the journal is the
-      thing nobody watches succeed. **Verify by grepping the manifest's `offbox:` line,
-      never by the exit code.** NOT changed as part of the doc sweep: turning a skip into
-      a failure is a behaviour change to the backup path and deserves its own decision.
+    - **A missing remote did NOT fail the run — CLOSED 2026-08-04, commit 18c754c.**
+      Kept because the shape of the bug is the reusable part.
+      The gap: backup-nexus.sh's off-box block was `if <remote configured>; then ... else
+      log SKIPPED; fi`. A revoked *token* failed loudly (`rclone copy` errors -> `fail`),
+      but a remote that was absent, renamed, or mistyped in `RCLONE_REMOTE` took the else
+      branch: it logged `off-box: SKIPPED` and `THIS BACKUP EXISTS ONLY ON THIS DISK`,
+      wrote `offbox: NOT CONFIGURED — local only` to the manifest, and **exited 0 with
+      `.ok` written**. The run counted as a SUCCESS, the timer stayed green, and the
+      OnFailure handler never fired — nothing announced that the only copy of this data
+      was one disk on a laptop. It was loud in the journal, which is why it survived
+      review, but the journal is precisely the thing nobody watches succeed.
+      The fix: an unusable off-box target is now FATAL. The three prerequisites (rclone
+      binary, config, remote present) are checked **one at a time** so the FATAL line
+      names WHICH one is wrong instead of listing three possibilities at 3am.
+      **`ALLOW_LOCAL_ONLY=1` restores the skip as an opt-IN**, recorded in the manifest,
+      so local-only is a decision someone made rather than one they inherited.
+      **A pipefail trap worth keeping:** the remote lookup captures `listremotes` to a
+      variable and matches with a here-string. Piping into `grep -q` lets grep exit on
+      first match and SIGPIPE the writer, making the PIPELINE return 141 — which would
+      fail a run whose remote is present and correct. A false alarm here is expensive: it
+      fires the alert and teaches everyone to ignore it.
+      **Still true and still the reason this mattered:** step 8 hand-edits rclone.conf,
+      and a slip removing `[gdrive2]` instead of `[gdrive]` is exactly this failure. It
+      now stops the run instead of silently downgrading it. **Verify off-box by grepping
+      the manifest's `offbox:` line, never by the exit code** — that habit is still
+      correct, because `ALLOW_LOCAL_ONLY=1` also exits 0.
 - **BACKUP SET is FOUR files as of 2026-08-03, not three.** `nexus.tfstate` was added in
   commit 3fcdab0. It was an unrelated exposure found while scoping the drift detector:
   `*.tfstate` is gitignored and was in no backup set, so it existed in exactly one place
@@ -1152,10 +1172,57 @@ Until then, every apply is run by a human from the node. That is the honest deli
       all, vs off-box copy failed = local is fine but this run never left the laptop), and
       it names the `.ok` marker as the arbiter. This is the drift detector's outstanding
       "step 1", already done here.
-    - **NOT DONE — the `OnFailure=` wiring has never fired.** There is no failure anywhere
-      in `nexus-backup.service`'s journal, so systemd has never had cause to invoke it; the
-      23:38:49 run was a manual `systemctl start`, which exercises the handler but NOT the
-      wiring. The first real failure is still the test.
+    - **DONE 2026-08-04 — the `OnFailure=` wiring FIRED, and the alert text was corrected
+      because of what the first firing exposed.** Commit 18c754c. This was the last
+      unproven half: a manual `systemctl start` exercises the handler's OUTPUT but not the
+      WIRING, and those are different claims.
+      `nexus-ops/test-backup-onfailure.sh` (new, 199 lines) forces a real failure by
+      injecting a bogus `RCLONE_REMOTE` through a systemd drop-in. **It never starts the
+      handler** — every `systemctl start` in it targets `nexus-backup.service` — so an
+      alert appearing in the journal can only have come from `OnFailure=`. Drop-in removal
+      is in an EXIT trap, not on the happy path, so it runs on success, on failure and on
+      Ctrl-C; cleanup is then VERIFIED rather than assumed.
+      **TWO full runs, 09:34:32 and 10:01:56.** From the journal, the second:
+          10:01:58  FATAL: off-box: remote 'definitely-not-a-real-remote' is not in
+                    /home/orcab/.config/rclone/rclone.conf (have: gdrive: gdrive2:) ...
+          10:01:58  nexus-backup.service: Failed with result 'exit-code'.
+          10:01:58  nexus-backup.service: Triggering OnFailure= dependencies.
+          10:01:58  Starting nexus-backup-failure.service - NEXUS backup FAILURE handler...
+          10:02:15  === OK: /home/orcab/nexus-backups/20260804-100159Z (804K) ===
+      Both runs: failure -> handler -> failed dir removed (no `.ok`) -> a genuine backup
+      through gdrive2, 4 files, 804K. Cleanup verified after: no drop-in directory,
+      `systemctl is-failed` -> `inactive`, installed handler byte-identical to the repo.
+      **The test could not have existed before the skip-not-fail fix above** — a bogus
+      remote used to take the else branch and exit 0, so there was nothing to fail.
+      **Not recorded here: the test's own PASS/FAIL tally.** Those lines go to the
+      terminal, not the journal (`grep -c "ALL CHECKS PASSED"` over the journal -> 0), so
+      the evidence above is systemd's own record rather than the script's self-report.
+      To get the tally into this file, capture a run with `sudo ... | tee`.
+    - **A DEFECT IN THE HANDLER, found only because the first firing produced a real alert
+      to read against a real FATAL line.** The handler told the reader that an off-box
+      failure says `off-box copy FAILED`. That string is printed by **exactly ONE of the
+      six off-box fail paths** in backup-nexus.sh. The failure that actually fired — a bad
+      remote — printed none of it. Anyone following the alert at 3am would have grepped,
+      found nothing, and concluded the LOCAL dump had failed, which is the worse of the
+      two modes the handler exists to separate.
+      Fixed to point at the prefix **`FATAL: off-box`**, which covers all six, and
+      backup-nexus.sh:216 (`manifest re-push FAILED`) gained that prefix — it had been the
+      one off-box path carrying no `off-box` token at all. Proven by grouping every `fail`
+      call in the script: **6/6 off-box paths carry the prefix, 10/10 local-dump paths do
+      not.** **If you add another off-box fail path, keep the prefix or this alert lies
+      again.** Same family as the `\&\&` defect in 103696e — and neither was found by a
+      test. Both were found by reading the output.
+    - **Missing-remote added to the likely-causes list, FIRST (2026-08-04).** The list is
+      ordered "in the order they actually happen here", and this is the one dated hazard:
+      pending step 8 hand-edits the very file that failure mode reads. It points back at
+      the FATAL line's own content rather than restating it, so the alert and the log line
+      cannot drift apart again — which is the bug directly above.
+      It renders in the 10:01 alert and NOT in the 09:34 one, which is how you tell the
+      two test runs apart in the journal.
+      **Quoting trap worth keeping: the ExecStart payload is wrapped in SINGLE quotes, so
+      an apostrophe anywhere in the text terminates it early** and mangles the unit.
+      "typo'd" had to become "mistyped". Check with
+      `grep -c "'" nexus-backup-failure.service` -> expect exactly **2**, the delimiters.
     - **Stale cause list FIXED 2026-08-04** (backup:
       `nexus-backup-failure.service.bak-20260804-*`). It led with "rclone shared client_id
       retired", which after the migration is no longer the leading suspect. Now leads with
@@ -1163,20 +1230,30 @@ Until then, every apply is run by a human from the node. That is the honest deli
       NOTICE appears AT ALL, something has fallen back to the old remote — check
       `RCLONE_REMOTE` and backup-nexus.sh:55.
       Verified the way the drift handler's defect taught us to: the ExecStart payload was
-      extracted and RUN, rendering all 27 lines with no stray backslashes at exit 0, and
+      extracted and RUN, rendering all 29 echo lines (not 27 — miscounted at the time;
+      33 after the 2026-08-04 additions) with no stray backslashes at exit 0, and
       each of the three `investigate:` commands was executed and returns real data.
       `systemd-analyze verify` is clean, with **no "Ignoring unknown escape sequences"** —
       the exact warning that exposed the `\&\&` defect in 103696e.
-    - **THE INSTALLED COPY IS NOW STALE — needs a human with sudo.** The repo file is
-      fixed; `/etc/systemd/system/nexus-backup-failure.service` still holds the old cause
-      list. They were byte-identical before this edit and now differ. Same trap the drift
-      handler sat in: a fixed repo file is not a fixed alert.
-          sudo cp /home/orcab/nexus/nexus-ops/nexus-backup-failure.service \
-                  /etc/systemd/system/nexus-backup-failure.service
-          sudo systemctl daemon-reload
-          sudo systemctl start nexus-backup-failure.service   # re-prove output
+    - **THE INSTALLED COPY IS IN SYNC** — verified 2026-08-04 10:09, `diff` returns
+      nothing. **The test installs the repo copy at its own step 1**, so running the test
+      IS the `sudo cp`, and the alert you then observe is guaranteed to be the text that
+      is in git. That is deliberate: it removes the "fixed repo file is not a fixed alert"
+      trap by construction instead of by remembering. Re-check with:
           diff /home/orcab/nexus/nexus-ops/nexus-backup-failure.service \
                /etc/systemd/system/nexus-backup-failure.service   # expect no output
+    - **Still NOT proven, and the gap is now narrow — do not overclaim it.** Every firing
+      so far was provoked by the test's injected drop-in. **No UNPLANNED failure has ever
+      invoked this handler.** The mechanism is proven and the text is proven; what remains
+      unobserved is a genuine backup failure in the wild. Much smaller than before, but
+      "the wiring works" and "we will notice a real backup failure" are still different
+      claims and only the first has evidence.
+    - **The drift handler is now the one that is BEHIND.** `nexus-drift-failure.service`
+      still has never been started and its `OnFailure=` has never fired (see the ALERT
+      PATH block under STOPPED HERE). The technique in `test-backup-onfailure.sh`
+      transfers directly — inject a fault via drop-in, never start the handler yourself,
+      clean up in a trap — so the drift detector's outstanding "wait for real drift" step
+      no longer has to be a wait.
 - **Drift detector INSTALLED, and its first unattended run PROVEN (2026-08-03).** Units
   copied to `/etc/systemd/system/` and `nexus-drift.timer` enabled at 22:54; backend
   restarted 22:55:10 (after `drift.py`'s 21:57:34 mtime, so the new code is genuinely in
