@@ -372,7 +372,13 @@ PROM_URL = os.environ.get('NEXUS_PROM_URL', 'http://10.43.187.234:9090')
 # bill by 25%. Matching by name means a deleted tenant drops out and a NEW
 # tenant is a visible one-line edit here rather than an invisible drift.
 # ---------------------------------------------------------------------------
-REAL_TENANTS = ['chaitanya', 'demo2', 'helpinghearts', 'jb', 'rahul', 'ssmrv', 'testing', 'tilak']
+# 2026-08-05: seven tenants (ssmrv, demo2, chaitanya, testing, jb, rahul,
+# helpinghearts) were torn down in full — namespace, Postgres schema, Django
+# rows and Terraform state/declaration. Only tilak remains. Their Prometheus
+# series outlive the namespaces for the 1-week retention, which is exactly the
+# reason this list is an explicit allowlist and not a `tenant-` prefix match:
+# leaving them here would bill seven dead tenants for another week.
+REAL_TENANTS = ['tilak']
 # torn down; metrics outlive the namespace. umbrella was deleted 2026-08-03
 # through the UI's type-to-confirm delete flow — a clean teardown (namespace,
 # Django row and Postgres schema all gone), unlike the older demo tenants that
