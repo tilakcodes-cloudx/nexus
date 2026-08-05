@@ -88,12 +88,15 @@ Proven facts:
   - The node registers **TWO** InternalIPs: `192.168.31.131` **and** an IPv6 address.
   - The cluster is **IPv4-only**: `podCIDR = 10.42.0.0/24`, `podCIDRs` has ONE entry, and
     every pod has only an IPv4 podIP.
-  - That IPv6 address is `2409:...:e0ee:42d`, and on `wlp2s0` it is marked
-    **`scope global temporary dynamic`** with `valid_lft 38746sec` — an **RFC 4941 privacy
-    address**. It ROTATES BY DESIGN and expires in ~10.7h.
-  - **The node's identity is not stable across boots.** The node-exporter entry under Known
-    issues recorded `InternalIP = 192.168.31.100` on 2026-08-03. It is `192.168.31.131`
-    today. Both addresses are live on `wlp2s0`; k3s picks one at startup.
+  - The registered IPv6 is an RFC 4941 **privacy address** (`scope global temporary
+    dynamic`), and there are FOUR global IPv6 addresses on `wlp2s0` — two stable
+    `mngtmpaddr` and two rotating temporaries. It ROTATES BY DESIGN.
+  - **The node's identity is not stable, across boots OR within one.** It has registered
+    `192.168.31.100` (2026-08-03) and `192.168.31.131` (2026-08-04/05); both are live on
+    `wlp2s0`. **Root cause found 2026-08-05 — see the block below. It is a boot race
+    between systemd-networkd and NetworkManager, not k3s choosing arbitrarily.** k3s is a
+    victim of the address state, not its author: it passes what it detects,
+    `--node-ip=192.168.31.131,2409:...`, visible in the kubelet argv in the journal.
 The inference: kube-router v2 is dual-stack aware, so an IPv6 InternalIP makes it attempt
 per-family setup. With no IPv6 podCIDR that path is inconsistent, and the per-pod chains
 are exactly the per-family work that would be skipped — while the policy chains and ipsets,
@@ -104,19 +107,123 @@ different boots. Isolation genuinely worked on 2026-08-03 and genuinely does not
 **NOT PROVEN.** Nobody has shown kube-router aborting for this reason; that needs its debug
 logging or the experiment below. Do not write this up as the cause without that.
 
-**CONSEQUENCE FOR THE FIX — a bare `systemctl restart k3s` is now the LIKELY-TO-FAIL
-option, not a coin flip.** It re-runs the same code against the same inputs and may simply
-re-register a fresh temporary IPv6, reproducing the bug. The targeted form changes the
-INPUT:
-    sudo mkdir -p /etc/rancher/k3s
-    echo 'node-ip: 192.168.31.131' | sudo tee /etc/rancher/k3s/config.yaml
-    sudo systemctl restart k3s
-(there is no `/etc/rancher/k3s/config.yaml` today, and `k3s.service.env` is 0 bytes, so
-this creates the file rather than editing one.)
-**REAL CAVEAT, decide before running: `192.168.31.131` is DHCP-assigned.** If the router
-later hands out a different address, a pinned `node-ip` that is not on the interface stops
-k3s starting cleanly — trading an intermittent isolation failure for a possible hard boot
-failure on a laptop that reboots daily. **Get a DHCP reservation on the router first.**
+**ROOT CAUSE OF THE UNSTABLE NODE IDENTITY — FOUND 2026-08-05. TWO NETWORK MANAGERS ARE
+FIGHTING OVER `wlp2s0`.** Proven from config and daemon state, not inferred. It explains
+every address symptom in this file, including the intermittency nobody could date.
+
+`systemd-networkd` and `NetworkManager` are BOTH `enabled` at boot, and both configure the
+same wireless interface:
+
+| what | owner | evidence |
+|---|---|---|
+| `192.168.31.100/24`, `valid_lft forever` | **NetworkManager** | `nmcli con show ORCA-home` -> `ipv4.method: manual`, `ipv4.addresses: 192.168.31.100/24` |
+| `192.168.31.131/24`, `valid_lft 28123sec` | **systemd-networkd** | `networkctl status wlp2s0` -> `192.168.31.131 (DHCPv4 via 192.168.31.1)` |
+| rotating IPv6 temporaries | **systemd-networkd** | same profile's `DHCP=yes` brings RA/SLAAC with privacy addressing |
+| `default ... proto static metric 600` | NetworkManager | `ip route show default` — TWO default routes |
+| `default ... proto dhcp metric 1024 src .131` | systemd-networkd | same |
+
+networkd's authority is `/run/systemd/network/zzzz-dracut-default.network`, a **dracut
+initramfs fallback** (dracut 110-11 is installed). `/etc/systemd/network/` is **EMPTY** —
+nobody configured this deliberately, it is an initramfs default leaking into the running
+system. The profile is a catch-all over every physical interface:
+
+    [Match]
+    Kind=!*            <- any non-virtual device; matches wlp2s0 AND enp1s0
+    Type=!loopback
+    [Network]
+    DHCP=yes           <- v4 and v6, plus RA/SLAAC
+
+**And netplan explicitly forbids exactly this.** `/etc/netplan/01-network-manager.yaml`
+declares `renderer: NetworkManager` with `wifis: wlp2s0: dhcp4: false`. The intended
+configuration is NetworkManager alone, static `.100`, no DHCPv4. A second daemon is
+overriding a declared `dhcp4: false`.
+
+**THIS IS THE INTERMITTENCY. It is a BOOT RACE, which is why it resisted dating.**
+Whichever daemon wins on a given boot decides the node's identity — that is the whole
+content of "InternalIP was `.100` on 2026-08-03 and `.131` on 2026-08-04", and it is why
+isolation genuinely worked one day and genuinely did not the next with nobody changing
+anything. Two further symptoms fall out of the same race, both previously logged here as
+separate mysteries:
+  - **The node disagrees with ITSELF about its IPv4.** Node annotations carry
+    `flannel.alpha.coreos.com/public-ip: 192.168.31.100` against
+    `k3s.io/internal-ip: 192.168.31.131` — two k3s subsystems sampling the interface at
+    different moments during the race.
+  - **`NodeIPs changed for the node` has fired 2,223 times** across all boots
+    (`journalctl -u k3s | grep -c "NodeIPs changed"`), three of them in the first 8 minutes
+    of the 2026-08-05 boot, flapping between two RFC 4941 temporaries. The identity is not
+    merely unstable across boots — it churns continuously.
+
+**THE `node-ip: 192.168.31.131` PIN IS WITHDRAWN. DO NOT RUN IT.** It was the wrong fix
+twice over, and the reasoning is kept so it is not re-proposed:
+  1. **It pins to the address that should not exist.** `.131` is networkd's DHCP lease —
+     the bug's OUTPUT. `.100` is the statically declared one. The earlier note "`.131` is
+     DHCP-assigned, get a reservation first" was correct about the hazard and wrong about
+     which address to pin.
+  2. **It hardcodes a lease into k3s's startup.** A pinned `node-ip` that is not on the
+     interface stops k3s starting cleanly — trading an intermittent isolation failure for
+     a possible hard boot failure on a laptop that reboots daily.
+The general lesson, same family as hard rule #2: **change the input the daemon reads, not
+the literal it is told.** Auto-detection stays correct when the network changes; a pin
+freezes a snapshot of it.
+
+**THE FIX — STAGED 2026-08-05, APPLIES ON NEXT BOOT. Deliberately not activated live.**
+One new file, which takes `wlp2s0` away from networkd and leaves it to NetworkManager as
+netplan already declares:
+
+    /etc/systemd/network/10-wlp2s0-unmanaged.network
+    [Match]
+    Name=wlp2s0
+    [Link]
+    Unmanaged=yes
+
+`10-` sorts before `zzzz-` and first match wins, so this beats the dracut profile for
+`wlp2s0` only. **`enp1s0` is deliberately left alone** (physical, currently `down`, still
+matched by the dracut catch-all) — minimum blast radius.
+
+**Why it was NOT activated with `networkctl reload`, and this ordering is the point:**
+reload would drain `.131` live, and the RUNNING kubelet was started with
+`--node-ip=192.168.31.131,2409:...`. Making it live therefore disturbs k3s's node IP
+without restarting k3s — the worst of both. On a node that is power-keyed off daily,
+letting the next boot apply it is strictly cleaner.
+
+**Inertness PROVEN before staging, not assumed:**
+  - `systemctl show k3s` -> `Wants=network-online.target`, `After=network-online.target`,
+    `BindsTo=` empty. k3s has NO dependency on systemd-networkd; the unit graph is
+    unchanged.
+  - `/etc/systemd/network/` was empty, so this is a NEW file, not an edit — `sudo rm` is
+    complete rollback and no `.bak` exists or is needed.
+  - **Boot ordering cannot regress**: `systemd-networkd-wait-online` is ALREADY `failed`
+    (exit 1) this boot, and `network-online.target` reached active at 02:42:10 anyway,
+    satisfied by `NetworkManager-wait-online` (active). The unit this change starves of
+    managed links is already not the one carrying the target.
+
+**Verify after the next boot (all four):**
+    networkctl status wlp2s0 | grep -E "Network File|Address"   # want Network File: n/a
+    ip -o -4 addr show wlp2s0                                   # want ONE address, .100
+    kubectl get node orcab -o jsonpath='{range .status.addresses[*]}{.type}={.address}{"\n"}{end}'
+    journalctl -u k3s -b | grep -m1 "node-ip="                  # want no second family
+
+**PREDICTION, so a partial result is not misread as failure: this will NOT zero the flap
+counter.** `use_tempaddr = 2` comes from `/usr/lib/sysctl.d/55-ipv6-privacy.conf`, a
+DISTRO default, not from networkd — so once NM alone owns the interface it inherits the
+same setting and the rotating IPv6 temporaries return. What this change definitively fixes
+is the two-manager race, the dual IPv4, and the boot-to-boot `.100`/`.131` flip. **If
+`NodeIPs changed` keeps climbing afterwards, the follow-up is
+`sudo nmcli con mod ORCA-home ipv6.ip6-privacy 0`** — which is correct only AFTER this
+change, because NetworkManager does not own those addresses today and the command would
+currently be a silent no-op against the wrong daemon.
+
+**STILL NOT PROVEN — keep the two links of the chain separate:**
+  - **ANSWERED:** why the node's identity is dual-stack and unstable. Two network managers.
+    Above, from config and daemon state.
+  - **STILL A HYPOTHESIS:** that this dual-stack identity is what makes kube-router skip
+    the per-pod firewall chains. Nothing has been shown aborting for this reason; the k3s
+    journal logs a clean network-policy-controller start with no IPv6 error, exactly as
+    recorded before. **Do not write this up as the cause of the isolation failure.** What
+    changed on 2026-08-05 is that the instability now has a proven cause and a low-risk
+    fix — not that enforcement is explained. Whether isolation returns is the TEST, and
+    per Phase 6 it must survive a reboot before isolation counts as closed.
+
 **Prediction to check afterwards, not a claim:** this may also fix the node-exporter scrape
 that times out against `192.168.31.100` — a target registered when the node had a different
 identity. See the node-exporter entry under Known issues.
@@ -695,6 +802,16 @@ was undocumented until 2026-08-02; it has no isolation controls and joins the ro
       NTP corrects it. `timedatectl` is correct and synced now, so this is intermittent and
       cosmetic, but it makes `journalctl --list-boots` ordering misleading.
   This is a hardware-reliability fact about the pilot, not a bug to fix in code.
+- **TWO network managers are enabled on this box, and `/etc/systemd/network/` being empty
+  does NOT mean systemd-networkd is idle.** It picks up
+  `/run/systemd/network/zzzz-dracut-default.network`, a dracut initramfs catch-all
+  (`Kind=!*` + `DHCP=yes`) that matches every physical interface and silently overrides
+  netplan's declared `dhcp4: false`. Check ownership with
+  `networkctl status <iface> | grep "Network File"` — NOT by listing
+  `/etc/systemd/network/`, which is empty and looks reassuring. This produced a duplicate
+  IPv4, duplicate default routes, and a boot-race node identity that took two sessions to
+  explain. Anything on this host that reasons about "the node's IP address" must be read
+  in that light. Fix staged 2026-08-05 — see the top-of-file block.
 - **NEVER verify a DB password from inside the postgres container — `trust` makes every
   password succeed.** `pg_hba.conf` in the postgres:16 image starts with
   `local all all trust` and `host all all 127.0.0.1/32 trust`, and only the final
@@ -802,17 +919,16 @@ Terraform state — reconcile when it happens.
     - **From the host both addresses answer 200**: `curl http://192.168.31.100:9100/metrics`
       and `http://192.168.31.131:9100/metrics` both succeed. Both IPs are live on `wlp2s0`
       and the k8s node InternalIP is registered as `192.168.31.100`.
-      **UPDATE 2026-08-04: the node InternalIP is now `192.168.31.131`, NOT `.100`.** It
-      moved without anyone changing anything — both addresses are live on `wlp2s0` and k3s
-      picks one at startup, so **the node's identity is unstable across boots.** That makes
-      a scrape target registered on one boot wrong on the next, which is a far better
-      explanation for this timeout than anything about node-exporter itself, and it fits
-      "reachable from the host, times out from inside the pod".
-      **Do not investigate this in isolation** — it is probably the same root condition as
-      the cross-tenant isolation failure at the top of this file (the node also registers a
-      rotating IPv6 privacy address as a second InternalIP). Pinning `node-ip` is proposed
-      there; if that lands, **re-check this target before doing any other work here**, and
-      treat a fix as a prediction confirmed rather than a coincidence.
+      **UPDATE 2026-08-05: the instability has a ROOT CAUSE and a staged fix.** The node
+      InternalIP moved `.100` -> `.131` with nobody changing anything because **two network
+      managers are both configuring `wlp2s0`** — NM holds the static `.100`,
+      systemd-networkd's dracut fallback holds a DHCP `.131`. A scrape target registered on
+      one boot is therefore wrong on the next, which explains "reachable from the host,
+      times out from inside the pod" far better than anything about node-exporter itself.
+      **Do not restart node-exporter.** The fix is staged and applies on the next boot (see
+      the top-of-file block); after it lands, `.100` becomes the single, stable IPv4 — and
+      it is already what flannel picked. **Re-check this target BEFORE doing any other work
+      here, and treat a fix as a prediction confirmed rather than a coincidence.**
     - So it is reachable from the node but times out from inside the Prometheus pod. That
       points at pod -> host-IP networking (flannel/cni routing), NOT at node-exporter being
       broken. **Do not start by restarting node-exporter — it is not the thing that is
