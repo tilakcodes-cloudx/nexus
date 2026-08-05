@@ -372,7 +372,36 @@ greps: `-c 'KUBE-POD-FW'` (expect 0 while broken), `-cE '^\[.*\] -A KUBE-ROUTER-
 (expect 0), `-cE '\-j KUBE-NWPLCY'` (expect 0). When comparing two dumps, STRIP the
 `[pkts:bytes]` prefix first or the diff is pure noise.
 
-## ⚠ THE SEVEN ARE ARMED, `testing` IS ROLLED, THE OTHER SIX ARE ON **HOLD** (2026-08-05)
+## ⚠ THE SEVEN ARE ARMED. `testing` + `tilak` ROLLED. **FIVE ON HOLD** (2026-08-05)
+> **UPDATED after tilak, 13:57. Three things changed and one of them is a correction to
+> the entry below — read this before the original text.**
+>   1. **THE MECHANISM IS NOW CONFIRMED, not inferred.** `kubectl get endpoints -w` caught
+>      the endpoint list carrying the NEW pods at **`:80`** — `10.42.0.221:80`,
+>      `10.42.0.222:80` — while those pods listen on **8080 only**, flipping to
+>      `:8080` the instant the Service was patched. The endpoints controller renders every
+>      Ready pod at the SERVICE's `targetPort`, and one Service has one `targetPort` while
+>      the selector matches both ReplicaSets. Capture:
+>      `nexus-ops/rollout-evidence-20260805/tilak-endpoints.txt`.
+>   2. **THE METRIC BELOW IS THE WRONG ONE. Quote the outage DURATION, not the failure
+>      rate.** tilak measured 22/3076 = **0.71%** against testing's 2.48%, which looks like
+>      a 3.5x improvement and is NOT one — tilak's probe ran ~3x longer and diluted the
+>      rate. The windows are **tilak ~5.6s (13:57:44.25-49.87)** and **testing ~7.1s**.
+>      Same order. A rate is a function of how long you watched.
+>   3. **`tilak` is OFF HOLD — it is rolled, hardened and healthy** (2/2 on 8080, uid
+>      10101, serving all 565,179 bytes, `site_html` md5 unchanged). **FIVE remain on
+>      HOLD: chaitanya, demo2, jb, rahul, helpinghearts.**
+>
+> **STILL OPEN — failures do NOT track the endpoint list one-for-one.** 13:57:38.4-44.2
+> was one good pod plus one dead port (expect ~50% failure, observed ~0%); from 13:57:44.25
+> it was ~100% while a good old pod was still listed. The 13:57:43.98 event has
+> byte-identical `ENDPOINTS` content, so something changed that this view does not render —
+> most plausibly `.196` marked terminating in the EndpointSlice, which Traefik would honour
+> by dropping. **HYPOTHESIS, NOT A FINDING.** Next missing artefact:
+> `kubectl get endpointslices -n tenant-<t> -w -o yaml`.
+>
+> **Also first-observed: the flock fired for real.** The manual run landed while the
+> auto-spawned rollout held it and was refused by pid, start time and lock path. Until now
+> that path had only ever been exercised by a test.
 **A REBOOT LOADED THE NEW PROVISIONER. Nobody decided this.** The node rebooted at
 11:15:07 (the usual power-key reboot) and `nexus-backend` came up at 11:17:22 loading
 `k8s_provisioner.py` from disk — which by then held BOTH the hardened spec (`d9516a3`) and
@@ -424,9 +453,10 @@ name**, so there is nothing for a named port to resolve against until they have 
 been rolled once — i.e. after they have already paid the window this would have avoided.
 Nobody has tested any of this.
 
-**THE OTHER SIX ARE ON HOLD — do NOT roll this mechanism to them as a closed fix.**
-tilak, chaitanya, demo2, jb, rahul, helpinghearts are still `nginx:alpine` / port 80 /
-targetPort 80 and internally consistent. Each will cost ~7s whenever it is redeployed,
+**THE REMAINING FIVE ARE ON HOLD — do NOT roll this mechanism to them as a closed fix.**
+(Written when six were held; `tilak` was rolled 2026-08-05 13:57 and is off the list.)
+chaitanya, demo2, jb, rahul, helpinghearts are still `nginx:alpine` / port 80 /
+targetPort 80 and internally consistent. Each will cost ~5.6-7.1s whenever it is redeployed,
 **including by a tenant editing their own site HTML, unsupervised.** That is now a measured
 number rather than a risk estimate. Settle the named-targetPort question, or accept the
 window deliberately per tenant in a window — but do not let it happen by accident.

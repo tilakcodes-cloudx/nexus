@@ -1,0 +1,26 @@
+13:53:44.842406275 NAME                        READY   STATUS    RESTARTS        AGE
+13:53:44.850345409 tilak-app-cdb8cb48b-f69jb   1/1     Running   23 (156m ago)   9d
+13:53:44.856927213 tilak-app-cdb8cb48b-f7jhm   1/1     Running   23 (156m ago)   9d
+13:57:26.982974423 tilak-app-554d5696d9-qvfvm   0/1     Pending   0               0s
+13:57:27.27298808 tilak-app-554d5696d9-qvfvm   0/1     Pending   0               1s
+13:57:27.82600814 tilak-app-554d5696d9-qvfvm   0/1     ContainerCreating   0               1s
+13:57:28.163244067 tilak-app-554d5696d9-qvfvm   0/1     ContainerCreating   0               2s
+13:57:32.371428638 tilak-app-554d5696d9-qvfvm   0/1     Running             0               6s
+13:57:38.364408026 tilak-app-554d5696d9-qvfvm   1/1     Running             0               12s
+13:57:38.412272540 tilak-app-cdb8cb48b-f7jhm    1/1     Terminating         23 (160m ago)   9d
+13:57:38.456890773 tilak-app-cdb8cb48b-f7jhm    1/1     Terminating         23 (160m ago)   9d
+13:57:38.466194908 tilak-app-554d5696d9-kb52r   0/1     Pending             0               0s
+13:57:38.478490158 tilak-app-554d5696d9-kb52r   0/1     Pending             0               0s
+13:57:38.559464465 tilak-app-554d5696d9-kb52r   0/1     ContainerCreating   0               0s
+13:57:39.170162365 tilak-app-cdb8cb48b-f7jhm    0/1     Completed           23 (160m ago)   9d
+13:57:39.400887890 tilak-app-554d5696d9-kb52r   0/1     ContainerCreating   0               1s
+13:57:39.414622830 tilak-app-cdb8cb48b-f7jhm    0/1     Completed           23 (160m ago)   9d
+13:57:39.421746662 tilak-app-cdb8cb48b-f7jhm    0/1     Completed           23 (160m ago)   9d
+13:57:43.970243503 tilak-app-554d5696d9-kb52r   0/1     Running             0               5s
+13:57:49.469895491 tilak-app-554d5696d9-kb52r   1/1     Running             0               11s
+13:57:49.512778908 tilak-app-554d5696d9-kb52r   1/1     Running             0               11s
+13:57:49.569868315 tilak-app-cdb8cb48b-f69jb    1/1     Terminating         23 (160m ago)   9d
+13:57:49.619607616 tilak-app-cdb8cb48b-f69jb    1/1     Terminating         23 (160m ago)   9d
+13:57:49.993720475 tilak-app-cdb8cb48b-f69jb    0/1     Completed           23 (160m ago)   9d
+13:57:50.594798533 tilak-app-cdb8cb48b-f69jb    0/1     Completed           23 (160m ago)   9d
+13:57:50.604259175 tilak-app-cdb8cb48b-f69jb    0/1     Completed           23 (160m ago)   9d

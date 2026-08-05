@@ -669,7 +669,47 @@ old-generation pods declare `containerPort: 80` with **no name**, so there is no
 named port to resolve against until they have already been rolled once — after they have
 already paid the window it would have avoided. Nobody has tested any part of this.
 
-**THE OTHER SIX ARE ON HOLD.** tilak, chaitanya, demo2, jb, rahul, helpinghearts remain
+### CONFIRMED ON `tilak` 2026-08-05 13:57 — mechanism proven, metric corrected
+
+Second roll, same shape, this time with the endpoint watch the entry above said was
+missing. Evidence: `nexus-ops/rollout-evidence-20260805/` (raw capture + both probes).
+
+**THE MECHANISM IS NO LONGER INFERRED.** From `tilak-endpoints.txt`:
+
+    13:53:44  10.42.0.196:80, 10.42.0.211:80          baseline, both old
+    13:57:38  ... , 10.42.0.221:80                    NEW pod added — AT :80
+    13:57:49  10.42.0.221:80, 10.42.0.222:80          BOTH new pods, still :80
+    13:57:50  10.42.0.221:8080, 10.42.0.222:8080      Service patched
+
+`.221`/`.222` listen on **8080 only**. The endpoints controller renders every Ready pod at
+the SERVICE's `targetPort`, so while that was still 80 the list carried dead ports — and
+flipped to `:8080` the instant the Service moved. That is the shared-selector /
+single-targetPort story observed directly.
+
+**METRIC CORRECTION — quote the outage DURATION, not the failure rate.** tilak read
+22/3076 = **0.71%** against testing's **2.48%**, which looks like a 3.5x improvement and is
+not one: tilak's probe ran ~3x longer and diluted the rate. Windows: **tilak ~5.6s
+(13:57:44.25-49.87)**, **testing ~7.1s**. Use duration.
+
+**What else this run established:** the request returned 201 in 795ms; the flock fired for
+the first time outside a test (the manual run was refused by pid/start-time/lock-path while
+the auto-spawned rollout held it); the manual re-run after completion passed the guard and
+patched idempotently at exit 0; runtime `uid=10101`; all 565,179 bytes still served;
+`site_html` md5 unchanged; 8/8 tenants 200.
+
+**STILL OPEN, and the capture did NOT close it:** failures do not track the endpoint list
+one-for-one. 13:57:38.4-44.2 was one good pod plus one dead port (expect ~50% failure,
+observed ~0%); from 13:57:44.25 it was ~100% while a good old pod was still listed. The
+13:57:43.98 event carries byte-identical `ENDPOINTS` content, so something changed that
+this view does not render — most plausibly `.196` marked terminating in the EndpointSlice,
+which Traefik would honour by dropping. **Hypothesis, not a finding.** Next artefact:
+`kubectl get endpointslices -n tenant-<t> -w -o yaml`.
+
+**`tilak` IS OFF HOLD. FIVE REMAIN.**
+
+**THE OTHER SIX ARE ON HOLD.** *(Superseded by the section directly above — `tilak` was
+rolled 2026-08-05 13:57, so this is now FIVE: chaitanya, demo2, jb, rahul, helpinghearts.
+Text kept as written.)* tilak, chaitanya, demo2, jb, rahul, helpinghearts remain
 `nginx:alpine` / port 80 / targetPort 80 and internally consistent. **Do NOT roll this
 mechanism to them as a closed fix.** Each will cost ~7s whenever it is redeployed —
 including by a tenant editing their own site HTML, unsupervised. Settle the named-targetPort
@@ -705,3 +745,11 @@ happen by accident.
   a single targetPort. A real improvement over the original ordering bug, NOT a zero-outage
   fix. Named-targetPort logged as untested and possibly not retroactive. **Remaining six on
   HOLD — do not roll this as a closed fix.**
+- **2026-08-05** — `tilak` rolled, with the endpoint watch that was missing last time.
+  **Mechanism CONFIRMED rather than inferred**: the endpoint list carried the new pods at
+  `:80` while they listened on 8080 only, flipping to `:8080` at the Service patch. **Metric
+  corrected — quote outage DURATION, not failure rate**; tilak's 0.71% vs testing's 2.48% is
+  probe length, not severity (windows ~5.6s and ~7.1s). flock fired for real for the first
+  time. `tilak` OFF HOLD; **five remain**. EndpointSlice-terminating logged as the next
+  hypothesis and the next missing artefact. Raw capture in
+  `nexus-ops/rollout-evidence-20260805/`.
