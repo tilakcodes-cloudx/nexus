@@ -537,7 +537,13 @@ the window would be longer.
 **The fix is to take the rollout OUT of the request path.** A management command that,
 per tenant, patches the Deployment → **waits for `rollout status`** → then patches the
 Service, has no window at all: the Service only moves to 8080 once pods are serving on
-8080. That also gives a natural per-tenant stop point. Do NOT solve it by adding a
+8080.
+> **⚠ "HAS NO WINDOW AT ALL" IS DISPROVEN — MEASURED 2026-08-05 ON `testing`, ~7 SECONDS
+> OF 502. The sentence above is left as written because it is the reasoning the work was
+> built on, and it was wrong for a reason worth understanding.** It removes the ORIGINAL
+> outage (patching at t+10ms) and is a real improvement over it, but the port move itself
+> carries a window that ordering cannot close. See "REHEARSAL RESULT" below before relying
+> on any zero-downtime claim. That also gives a natural per-tenant stop point. Do NOT solve it by adding a
 blocking rollout-wait inside `provision_tenant_namespace()` — that runs inside an HTTP
 request and would hold a worker for the length of a rollout.
 
@@ -607,6 +613,69 @@ stops being true, the guard's reason for existing has changed and its comments a
     consequence 1 above, a throwaway tenant would prove the SPEC and still not the
     ROLLOUT.
 
+### REHEARSAL RESULT 2026-08-05 — `testing` rolled, mechanism works, "no window" DISPROVEN
+
+Run deliberately at 12:13 with a ~5.6Hz probe through Traefik. **The rollout mechanism did
+exactly what it was designed to do, and the measurement refuted the claim it was designed
+around.** Both halves are the finding; neither cancels the other.
+
+**First, the context nobody chose: THE PLATFORM WAS ALREADY ARMED.** The node rebooted at
+11:15:07 and `nexus-backend` came up at 11:17:22 loading the provisioner from disk, which
+by then carried both the hardened spec and the detached-rollout change. Every "the backend
+has deliberately not been restarted" statement in this document and in CLAUDE.md was stale
+from that moment. A UI redeploy of any remaining tenant now hardens it and fires the
+detached Service patch unsupervised.
+
+**WHAT WORKED:**
+  - the request returned **201 in 281 ms** — no worker held for the rollout;
+  - the guard passed correctly against a REAL live Deployment (and had refused correctly
+    against `testing` shortly before, while it was still on `:80` — both directions of the
+    guard are therefore observed against live objects, not just fakes);
+  - **the four-condition check earned its keep on the first real run.** One poll read
+    `updated=1 total=3 ready=3` — a naive `ready_replicas == replicas` is **true** there
+    and would have patched the Service with two old `:80` pods still serving. Only
+    `updated < desired` caught it. The condition documented as necessary was necessary;
+  - runtime hardening confirmed in-pod: `uid=10101`, `Seccomp: 2`, `/etc/probe` read-only;
+  - 8/8 tenants 200 afterwards, `site_html` md5 unchanged, tenant `active`.
+
+**WHAT WAS DISPROVEN — 1087 samples, 27 failures (2.48%):**
+
+    12:13:37.41-37.77   502 x2         old pod killed — the known preStop gap
+    12:13:43.13-50.23   502 x24 SOLID  <- ~7 SECONDS CONTINUOUSLY DOWN
+
+Compare 2026-08-04's Terraform-applied ssmrv hardening: 710 samples, 3 failures (0.42%),
+every one isolated between 200s. **This is a sustained outage, not blips.** The window ENDS
+at the Service patch, so it happened BEFORE it — traffic going to `:80` on pods that only
+listen on `:8080`.
+
+**STRUCTURAL CAUSE — one Service, one `targetPort`, two ReplicaSets.** `testing-svc`'s
+selector is `app: testing-app` and BOTH ReplicaSets' pod templates carry that label
+(verified by reading both). Mid-roll the endpoint list therefore holds old pods (`:80`) and
+new pods (`:8080`) simultaneously against a single `targetPort`. **Whichever value it
+holds, the other set is a broken endpoint.** A port change on a rolling Deployment behind
+one Service is not atomic. Ordering cannot fix that; only the port move being unnecessary,
+or resolvable per-pod, can.
+
+**HONEST LIMIT — well-supported, NOT proven.** The endpoint list was not instrumented, and
+the clean stretch 12:13:38-42.9 is not explained by the simple form of the story (~50%
+failures would be expected from 12:13:37, when the first new pod went Ready). **Capture
+`kubectl get endpoints -w` across the next one** — that is the missing artefact, and it is
+the same lesson as the working-state iptables capture.
+
+**UNTESTED HYPOTHESIS — named `targetPort`.** `targetPort: http` resolves per-pod against
+each pod's own port name, so old and new pods could each map correctly within one roll.
+**It may not apply retroactively to the remaining six:** their currently-running
+old-generation pods declare `containerPort: 80` with **no name**, so there is nothing for a
+named port to resolve against until they have already been rolled once — after they have
+already paid the window it would have avoided. Nobody has tested any part of this.
+
+**THE OTHER SIX ARE ON HOLD.** tilak, chaitanya, demo2, jb, rahul, helpinghearts remain
+`nginx:alpine` / port 80 / targetPort 80 and internally consistent. **Do NOT roll this
+mechanism to them as a closed fix.** Each will cost ~7s whenever it is redeployed —
+including by a tenant editing their own site HTML, unsupervised. Settle the named-targetPort
+question, or accept the window deliberately per tenant with a probe running; do not let it
+happen by accident.
+
 ## CHANGE LOG
 
 - **2026-08-04** — Document created. Option A chosen. Step 0 executed; steps 1-6 not
@@ -626,3 +695,13 @@ stops being true, the guard's reason for existing has changed and its comments a
   only, not the Deployment — see the section above for why, and for the standalone-
   invocation guard that deviation made necessary. The guard was found by asking how the
   command behaves when run the way this document recommends running it, not by any test.
+- **2026-08-05** — Platform ARMED without a decision: the 11:15:07 reboot restarted the
+  backend at 11:17:22 with the hardened + detached-rollout provisioner loaded. Stale
+  "not restarted" claims corrected here and in CLAUDE.md.
+- **2026-08-05** — `testing` rolled as a watched rehearsal. Mechanism works (201 in 281ms,
+  guard correct against a live object, four-condition check caught a state a naive check
+  would have missed). **"No window at all" DISPROVEN: ~7s sustained outage, 27/1087
+  samples (2.48%).** Cause is structural — shared selector across both ReplicaSets against
+  a single targetPort. A real improvement over the original ordering bug, NOT a zero-outage
+  fix. Named-targetPort logged as untested and possibly not retroactive. **Remaining six on
+  HOLD — do not roll this as a closed fix.**

@@ -372,6 +372,73 @@ greps: `-c 'KUBE-POD-FW'` (expect 0 while broken), `-cE '^\[.*\] -A KUBE-ROUTER-
 (expect 0), `-cE '\-j KUBE-NWPLCY'` (expect 0). When comparing two dumps, STRIP the
 `[pkts:bytes]` prefix first or the diff is pure noise.
 
+## ⚠ THE SEVEN ARE ARMED, `testing` IS ROLLED, THE OTHER SIX ARE ON **HOLD** (2026-08-05)
+**A REBOOT LOADED THE NEW PROVISIONER. Nobody decided this.** The node rebooted at
+11:15:07 (the usual power-key reboot) and `nexus-backend` came up at 11:17:22 loading
+`k8s_provisioner.py` from disk — which by then held BOTH the hardened spec (`d9516a3`) and
+the detached-rollout change (`2573246`). **Every "the backend has deliberately not been
+restarted" claim elsewhere in this file is STALE.** Verified: unit `ExecMainStartTimestamp`
+11:17:22, `NRestarts=0`, boot 11:15:07, and the provisioner's content unchanged since 11:07.
+
+**So a UI redeploy of any remaining tenant NOW hardens it and fires the detached Service
+patch, unsupervised.** That is the staged decision the handoff doc reserved for a
+maintenance window, and a reboot made it instead.
+
+**`testing` was rolled deliberately on 2026-08-05 12:13 as a watched rehearsal, with a
+~5.6Hz probe running. It succeeded, and it DISPROVED the design's central claim.**
+
+**"NO WINDOW AT ALL" IS DISPROVEN — MEASURED, NOT ARGUED.** 1087 samples, **27 failures
+(2.48%)**, and they are NOT the sub-second blips of the 2026-08-04 ssmrv hardening (0.42%):
+
+    12:13:37.41-37.77   502 x2         old pod killed — the known preStop gap
+    12:13:43.13-50.23   502 x24 SOLID  <- ~7 SECONDS CONTINUOUSLY DOWN
+
+The sustained window **ends at the Service patch**, so the outage was BEFORE it, not after:
+traffic was going to `:80` on pods that only listen on `:8080`.
+
+**STRUCTURAL CAUSE, verified rather than assumed: one Service, one `targetPort`, two
+ReplicaSets.** `<t>-svc`'s selector is `app: <t>-app`, and BOTH the old and new
+ReplicaSets' pod templates carry that label — confirmed by reading both templates. So
+mid-roll the endpoint list holds old pods (`:80`) and new pods (`:8080`) at the same time
+while the Service has exactly ONE `targetPort`. **Whichever value it holds, the other set
+is a broken endpoint.** A port change on a rolling Deployment behind one Service is not
+atomic, and no amount of ordering fixes that.
+
+**THIS MECHANISM IS A REAL IMPROVEMENT AND IS NOT A ZERO-OUTAGE FIX. Hold both.** It
+removes the ORIGINAL bug — patching the Service at t+10ms, which took a tenant down for the
+whole rollout — and the deferred patch is strictly better than that. It does NOT remove the
+window inherent to the port move itself. **Do not describe this as closed, solved, or
+zero-downtime.**
+
+**HONEST LIMIT — the mechanism is WELL-SUPPORTED, not PROVEN.** The endpoint list was not
+instrumented during the window, and the clean stretch 12:13:38-42.9 is NOT explained by the
+simple form of the story (~50% failures would be expected from 12:13:37, when the first new
+pod went Ready). Something about endpoint propagation is unaccounted for. **If this is run
+again, capture `kubectl get endpoints -w` throughout** — that is the missing artefact.
+
+**UNTESTED HYPOTHESIS, logged so it is not mistaken for a plan: a NAMED `targetPort`.**
+`targetPort: http` resolves per-pod against each pod's own port name, so old and new pods
+could each map correctly during one roll. **It may not apply retroactively to the other
+six**: their currently-running old-generation pods declare `containerPort: 80` with **no
+name**, so there is nothing for a named port to resolve against until they have already
+been rolled once — i.e. after they have already paid the window this would have avoided.
+Nobody has tested any of this.
+
+**THE OTHER SIX ARE ON HOLD — do NOT roll this mechanism to them as a closed fix.**
+tilak, chaitanya, demo2, jb, rahul, helpinghearts are still `nginx:alpine` / port 80 /
+targetPort 80 and internally consistent. Each will cost ~7s whenever it is redeployed,
+**including by a tenant editing their own site HTML, unsupervised.** That is now a measured
+number rather than a risk estimate. Settle the named-targetPort question, or accept the
+window deliberately per tenant in a window — but do not let it happen by accident.
+
+**What DID work, and is worth keeping:** the request returned **201 in 281ms** (no worker
+held for the rollout), the guard passed correctly against a real live Deployment, and the
+four-condition rollout check earned its keep on the FIRST real run — one poll read
+`total=3 ready=3 updated=1`, where a naive `ready_replicas == replicas` is **true** and
+would have patched the Service with two old `:80` pods still serving. Only
+`updated < desired` caught it. Runtime hardening confirmed in-pod: `uid=10101`,
+`Seccomp: 2`, `/etc/probe` read-only. 8/8 tenants 200 after, `site_html` md5 unchanged.
+
 ## STOPPED HERE (2026-08-03)
 **Phase 1 is CLOSED. Phase 6 is CLOSED — both halves, as of 2026-08-05. See the warning
 above for what "closed" does and does not mean here.**
@@ -420,10 +487,17 @@ Still open, low priority — known and accepted, none of them block Phase 2:
   Terraform's container was renamed to `ssmrv-app` (commit a329373) so the names now MATCH
   — a patch therefore REPLACES the container in place instead of ADDING a second one. That
   removes the two-containers-fighting-for-8080 failure and leaves a simpler one: the
-  replacement container is a weaker, wrong-port image. And the hardened provisioner
-  (7e9a332, plus the uid/seccomp/SA-token work in d9516a3) is **committed but NOT LOADED**
-  — the backend has deliberately not been restarted. So the danger is from the OLD code
-  still in memory, and it persists exactly until that restart happens.
+  replacement container is a weaker, wrong-port image.
+  **CORRECTED 2026-08-05 — this bullet said the hardened provisioner was "committed but NOT
+  LOADED — the backend has deliberately not been restarted". THAT IS NO LONGER TRUE and the
+  correction inverts the trap.** The 11:15:07 reboot restarted the backend at 11:17:22 with
+  the hardened provisioner loaded, so the RUNNING process now emits nginx-unprivileged at
+  uid 10101 on port 8080 — which MATCHES Terraform's ssmrv rather than fighting it. The
+  "weaker, wrong-port image" danger is therefore gone, and the "danger is from the OLD code
+  still in memory" sentence is dead. **Not tested: nobody has redeployed ssmrv through the
+  Django path since, so this is read off the loaded code, not observed.** The dual-path
+  problem itself is untouched — a Django patch still writes to a Terraform-owned object and
+  can still drift state. See the ARMED block at the top of this file.
 - **Surge `ok:false` branch unexercised.** The "Job created, zero pods admitted" path in
   backend/infra/views.py is written but never triggered — forcing it needs a namespace
   filled to its 15-pod ceiling first.
