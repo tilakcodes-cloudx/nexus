@@ -552,6 +552,61 @@ request and would hold a worker for the length of a rollout.
    wedge. Restarting after step 2 makes ssmrv safe; **the seven stay armed until their
    rollout is planned properly.**
 
+### IMPLEMENTED 2026-08-05 — with ONE DEVIATION from the shape sketched above
+
+Two files, no cluster contact, no backend restart:
+
+- `backend/tenants/management/commands/roll_out_tenant_service.py` (new)
+- `backend/tenants/k8s_provisioner.py` — the 409 branch no longer patches the Service
+  inline; it calls `spawn_service_rollout()`, which spawns the command detached
+  (`start_new_session=True`) and returns at once.
+
+**THE DEVIATION: the command patches the SERVICE ONLY. It does not patch the Deployment.**
+The sketch above has the command owning both patches. The Deployment patch instead stays
+in `provision_tenant_namespace()`, inside the HTTP request.
+
+Why, because this is the kind of thing that gets "fixed" back: if the command owned both
+patches, an ordinary UI redeploy would return **HTTP 200 having patched nothing** — the
+200 would mean "a subprocess was spawned", not "the API server accepted the new spec".
+That is the green-over-nothing shape of hard rule #2, and it is worse than the problem
+being solved, because it converts a rare multi-second outage into a permanently
+untrustworthy success signal. Splitting it keeps the 200 meaning what it means today
+while still removing the window: the Service moves only after pods serve the new port.
+The doc's other constraint is unaffected — there is still no blocking wait in the request
+path, because the wait happens in the detached child.
+
+**THE DEVIATION HAS A COST, AND IT IS PAID BY A GUARD — do not remove it.** Because the
+command no longer patches the Deployment, it is only safe once something else has.
+Running it standalone — which is exactly how the "natural per-tenant stop point" above
+invites you to use it — against a tenant nobody has patched finds the PREVIOUS steady
+state: every pod Ready, on the old port, so `_rollout_complete()` declares the rollout
+finished on the first poll and targetPort moves to a port nothing serves. **That is this
+document's own outage, reached through the command's front door.** `_serves_target_port()`
+refuses unless the Deployment's pod template already declares `TENANT_CONTAINER_PORT`,
+checked on the first status read (fails in <1s, not after a 60s timeout) and again on the
+last one before patching (catches a rollback by a human or by `terraform apply` mid-wait,
+at zero extra API cost).
+Honest limit, stated in the code too: `containerPort` is declarative. It proves the spec
+intends to serve there, not that a process is bound — that needs a probe into a pod. It
+is still the right check, because the failure guarded IS a spec mismatch.
+
+Verification — **24/24, exit 0, no cluster contact**, sockets blocked and
+`load_kube_config`/`load_incluster_config` stubbed to raise before any nexus import, so
+"no cluster contact" is proven rather than hoped. Module load, command registration under
+app `tenants`, arg parsing, the spawn target resolving, `_rollout_complete`'s four
+conditions, and the guard's five cases. **The control that matters:** an assertion that
+`_rollout_complete` ALONE reports the un-patched steady state as COMPLETE — if that ever
+stops being true, the guard's reason for existing has changed and its comments are wrong.
+
+**NOT done, and both matter before this goes anywhere near the seven:**
+  - **The backend is still NOT restarted.** Until it is, none of this is in the running
+    process — and restarting is what ARMS the rollout across the seven, so it stays a
+    staged decision with a window, per consequence 2 above.
+  - **Nothing has ever run against a cluster.** The guard is proven against synthetic
+    objects only; no `V1Deployment` from a live API server has been through it. Per
+    consequence 1 above, a throwaway tenant would prove the SPEC and still not the
+    ROLLOUT.
+
 ## CHANGE LOG
 
 - **2026-08-04** — Document created. Option A chosen. Step 0 executed; steps 1-6 not
@@ -566,3 +621,8 @@ request and would hold a worker for the length of a rollout.
   disarmed; the other seven remain armed until their rollout is planned. Baseline
   deploy.yaml refreshed to the post-step-2 object; spec test 46 -> 49 with its step-2
   assertion inverted into a regression guard.
+- **2026-08-05** — ORDERING HAZARD fix IMPLEMENTED, 24/24 with no cluster contact, no
+  backend restart. Deviates from the sketched shape: the command patches the Service
+  only, not the Deployment — see the section above for why, and for the standalone-
+  invocation guard that deviation made necessary. The guard was found by asking how the
+  command behaves when run the way this document recommends running it, not by any test.

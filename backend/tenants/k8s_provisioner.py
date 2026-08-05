@@ -1,3 +1,8 @@
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 from kubernetes import client, config
 from kubernetes.client.rest import ApiException
 
@@ -410,6 +415,52 @@ def build_tenant_service(schema_name: str):
     )
 
 
+def spawn_service_rollout(schema_name: str):
+    """
+    Spawn `manage.py roll_out_tenant_service <schema>` DETACHED and return at once.
+
+    start_new_session=True puts it in its own session and process group, so it
+    survives this request finishing and is not killed by signals aimed at the
+    backend's group. stdout/stderr are deliberately INHERITED — the unit sends
+    those to logs/backend.log, which is where anyone debugging a redeploy is
+    already looking. stdin is closed.
+
+    A FAILURE TO SPAWN IS RAISED, NOT SWALLOWED, and that is the important
+    decision here (hard rule #2). The Deployment has already been patched by the
+    time we get here, so if nothing ever patches the Service, the rollout
+    finishes with every pod on the new port while the Service still points at
+    the old one — the tenant breaks a few seconds AFTER an HTTP 200 said it
+    deployed. Failing the request loudly is strictly better than reporting
+    success over that.
+    """
+    manage_py = Path(__file__).resolve().parents[1] / "manage.py"
+    cmd = [sys.executable, str(manage_py), "roll_out_tenant_service", schema_name]
+
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(manage_py.parent),
+            env=os.environ.copy(),   # carries KUBECONFIG from the systemd unit
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as e:
+        raise RuntimeError(
+            f"[nexus] FAILED to spawn the service rollout for {schema_name}: {e}. "
+            f"The Deployment WAS patched, so its Service still targets the OLD port and "
+            f"this tenant will break as soon as the rollout completes. Run by hand: "
+            f"{' '.join(cmd)}"
+        ) from e
+
+    print(
+        f"[nexus] {schema_name}: deployment patched; service patch handed to "
+        f"roll_out_tenant_service (pid {proc.pid}, detached) — it waits for the rollout "
+        f"first so targetPort never moves ahead of the pods",
+        flush=True,
+    )
+    return proc
+
+
 def provision_tenant_namespace(schema_name: str, site_html: str = ""):
     """
     Creates a real Kubernetes namespace + Deployment + Service for a tenant.
@@ -475,20 +526,22 @@ def provision_tenant_namespace(schema_name: str, site_html: str = ""):
         core_v1.create_namespaced_service(namespace=namespace_name, body=service)
     except ApiException as e:
         if e.status == 409:
-            # PATCHES on 409 — it used to be a silent no-op, and that was a real
-            # bug waiting to fire (SSMRV-WORKLOAD-HANDOFF finding 5). The seven
-            # Django-provisioned tenants have Services still targeting port 80.
-            # The container moved to 8080, so without this patch every one of
-            # them would break at its NEXT redeploy — not at deploy time, which
-            # is the hardest kind of breakage to attribute.
+            # REDEPLOY. The Service patch is NOT done here — it is handed to
+            # `manage.py roll_out_tenant_service`, spawned detached below.
             #
-            # Safe to patch: the python client drops None fields, so the body
-            # carries only selector + ports. clusterIP is never sent and never
-            # clobbered. Service ports merge on `port`, so the existing port-80
-            # entry has its targetPort updated in place rather than duplicated.
-            core_v1.patch_namespaced_service(
-                name=f"{schema_name}-svc", namespace=namespace_name, body=service
-            )
+            # Why, in one line: patching it here moves targetPort 80 -> 8080
+            # while every running pod is still listening on :80, because the
+            # Deployment patch above returns as soon as the API server accepts
+            # it and long before any pod rolls. Every endpoint then points at a
+            # closed port and the tenant is HARD DOWN for the length of a
+            # rollout — 7.16s measured floor (Phase 3) — fired by an ordinary UI
+            # site-HTML edit. Full analysis in commit 6aea103 and in
+            # nexus-ops/SSMRV-WORKLOAD-HANDOFF.md.
+            #
+            # And NOT by waiting here instead: this function runs inside an HTTP
+            # request, so a blocking rollout wait holds a worker for the whole
+            # rollout. The request must return as fast as it does today.
+            spawn_service_rollout(schema_name)
         else:
             raise
 
