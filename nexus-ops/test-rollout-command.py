@@ -157,5 +157,113 @@ check("only expected commands under tenants",
       ["roll_out_tenant_service", "seed_dev_data"],
       str(sorted(n for n, a in cmds.items() if a == "tenants")))
 
+print("\n9. END-TO-END: the COMMAND refuses, and never touches the Service")
+# Sections 6-7 test _serves_target_port in isolation. That proves the helper's
+# arithmetic and NOTHING about whether handle() honours it — a guard that is
+# computed and then ignored passes every check above. These drive the real
+# handle() through call_command with fake clients and assert on what the
+# Service client was actually asked to do.
+from django.core.management import call_command  # noqa: E402
+from django.core.management.base import CommandError  # noqa: E402
+
+
+class FakeCore:
+    def __init__(self):
+        self.patches = []
+
+    def patch_namespaced_service(self, name, namespace, body):
+        self.patches.append((name, namespace, body))
+        return body
+
+
+class FakeApps:
+    """Serves deps in order; the last one repeats for any further polls."""
+
+    def __init__(self, deps):
+        self.deps = list(deps)
+        self.reads = 0
+
+    def read_namespaced_deployment_status(self, name, namespace):
+        dep = self.deps[min(self.reads, len(self.deps) - 1)]
+        self.reads += 1
+        return dep
+
+
+def dep_at(ports, gen=1, obs=1, desired=2, updated=2, total=2, ready=2, avail=2):
+    containers = [S(name="guardtest-app", ports=[S(container_port=p) for p in ports])]
+    return S(metadata=S(generation=gen),
+             spec=S(replicas=desired, template=S(spec=S(containers=containers))),
+             status=S(observed_generation=obs, updated_replicas=updated, replicas=total,
+                      ready_replicas=ready, available_replicas=avail))
+
+
+def run_command(deps):
+    core, apps = FakeCore(), FakeApps(deps)
+    mod.get_k8s_clients = lambda: (core, apps, None, None, None)
+    err = None
+    try:
+        call_command("roll_out_tenant_service", "guardtest",
+                     "--timeout", "3", "--poll-interval", "0")
+    except CommandError as e:
+        err = str(e)
+    return core, err
+
+
+# THE CASE THAT MATTERS: settled, Ready, still on :80 — the standalone misuse.
+core, err = run_command([dep_at([80])])
+check("un-patched deployment => CommandError raised", err is not None,
+      (err or "NO ERROR RAISED").splitlines()[0])
+check("un-patched deployment => Service NEVER patched", core.patches == [],
+      f"{len(core.patches)} patch call(s)")
+check("error names the offending port", err is not None and "guardtest-app:80" in err)
+
+# POSITIVE CONTROL. Without this the two checks above would also pass against a
+# command that patches nothing ever — "not called" is only meaningful next to a
+# case where it IS called.
+core, err = run_command([dep_at([8080])])
+check("patched deployment => no error", err is None, err or "clean")
+check("patched deployment => Service IS patched once", len(core.patches) == 1,
+      f"{len(core.patches)} patch call(s)")
+if core.patches:
+    name, ns, body = core.patches[0]
+    check("patched the right Service", (name, ns) == ("guardtest-svc", "tenant-guardtest"),
+          f"{name} in {ns}")
+    check("body carries targetPort 8080",
+          body.spec.ports[0].target_port == TENANT_CONTAINER_PORT,
+          str(body.spec.ports[0].target_port))
+
+# The SECOND call site: 8080 and mid-rollout on the first read, rolled back to
+# :80 by the time it completes. Only the post-wait re-check can catch this.
+core, err = run_command([
+    dep_at([8080], gen=2, obs=1),   # first read: correct port, not yet observed
+    dep_at([80]),                   # second read: complete, but rolled back to :80
+])
+check("rollback mid-wait => CommandError raised", err is not None,
+      (err or "NO ERROR RAISED").splitlines()[0])
+check("rollback mid-wait => Service NEVER patched", core.patches == [],
+      f"{len(core.patches)} patch call(s)")
+check("error says it changed mid-rollout", err is not None and "no longer does" in err)
+
+print("\n10. the lock did not leak")
+import glob  # noqa: E402
+leaked = glob.glob("/tmp/nexus-rollout-guardtest.lock")
+check("lock file released and unlinked", leaked == [], str(leaked))
+
+print("\n11. CONTROL ON THE CONTROL: is the cluster block actually armed?")
+# Every "no cluster contact" claim above rests on this. A block that silently
+# stopped working would let a real API call through and every check would still
+# report PASS — the check nobody has seen fail. So make it fail on purpose: the
+# REAL get_k8s_clients (not the fake) must be unable to reach a cluster.
+try:
+    k8s_provisioner.get_k8s_clients()
+    check("real get_k8s_clients() is blocked", False, "IT CONNECTED — block is not armed")
+except NoNetwork:
+    check("real get_k8s_clients() is blocked", True, "raised NoNetwork as intended")
+except Exception as e:  # noqa: BLE001
+    # Anything else means it failed for an unrelated reason (no kubeconfig,
+    # etc), which does NOT prove the block works.
+    check("real get_k8s_clients() is blocked", False,
+          f"failed for the WRONG reason: {type(e).__name__}: {e}")
+
 print("\n" + ("ALL CHECKS PASSED" if not FAILS else f"{len(FAILS)} FAILED: {FAILS}"))
 raise SystemExit(1 if FAILS else 0)
