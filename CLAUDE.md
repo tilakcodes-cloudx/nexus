@@ -1,21 +1,54 @@
 # NEXUS — Project Context for Claude Code
 
-## ⚠ CROSS-TENANT ISOLATION IS NOT ENFORCED RIGHT NOW (found 2026-08-04) — READ FIRST
-**Every NetworkPolicy in this cluster is currently inert. Any tenant can reach any other
-tenant's pods.** The objects are all present and correct; nothing enforces them. This is a
-LIVE SECURITY GAP, not a config error, and it is invisible to every check this project
-already has.
+## ⚠ CROSS-TENANT ISOLATION IS INTERMITTENT — ENFORCED ON THIS BOOT, ABSENT ON 2026-08-04 — READ FIRST
+**CURRENT STATE (2026-08-05, boot 02:39:57): isolation IS ENFORCED. Probe-verified at
+03:31, not assumed.** On 2026-08-04 every NetworkPolicy in this cluster was inert and any
+tenant could reach any other tenant's pods. That is no longer true. **Nothing was fixed in
+between** — no k3s restart, no policy change, no reboot anyone initiated, and the staged
+network fix has NOT been applied. It came back on its own.
 
-**Do not trust the "yes, proven" column in the Isolation phase table below** — those
-denials were real when measured, and they are not true today.
+    ./nexus-ops/probe-isolation.sh        # exit 0 = enforced, 3 = not, 2 = inconclusive
+      control  tilak -> OWN svc 10.43.254.95   rc=0  code=200
+      test     tilak -> ssmrv 10.43.8.103      rc=7  code=000   BLOCKED
+      test     tilak -> demo2 10.43.65.54      rc=7  code=000   BLOCKED
 
-Proven by the simplest possible test, not inferred: a throwaway namespace carrying a
-textbook `podSelector: {} / policyTypes: [Ingress]` deny-all policy was reachable from
-`tenant-tilak` on **HTTP 200**. That policy has no room to be misconfigured. All eight
-tenants are likewise mutually reachable, on Service IPs AND on direct pod IPs.
+**DO NOT DELETE THE 2026-08-04 DIAGNOSIS BELOW.** It is a correct description of the broken
+state and will be needed the next time this recurs. What changed is the CURRENT verdict,
+not the analysis.
 
-**Root cause: the policy chains are fully formed and completely ORPHANED.** From
-`sudo iptables-save -c`:
+**THE INTERMITTENCY IS THE REAL FINDING, and it is worse than a standing failure.** A
+permanently broken control gets found. One that works on most boots and silently does not
+on others passes every spot check anyone runs. **Isolation must therefore be PROBED, never
+assumed, at the start of any session that depends on it.** The "yes, proven" column in the
+Isolation phase table below records OBJECTS plus a point-in-time measurement — it is never
+a statement about the current boot.
+
+**THIS WEAKENS THE LEADING HYPOTHESIS — read this before spending time on it.** Isolation
+is enforced right now while the dual-stack fault is FULLY PRESENT: the node still registers
+`192.168.31.131` AND a rotating IPv6, kubelet still started with
+`--node-ip=192.168.31.131,2409:...`, both network managers are still fighting over
+`wlp2s0`, and `NodeIPs changed` fired 12 times on this boot. If a dual-stack node identity
+were sufficient to make kube-router skip the per-pod chains, isolation would be broken
+right now. It is not. **Dual-stack identity ALONE does not cause the failure.** It may
+still be a contributing input, but it is not the whole mechanism, and the hypothesis below
+must be read under that constraint.
+
+**NO WORKING-STATE iptables CAPTURE EXISTS YET, and it is the single most valuable thing to
+collect.** Every artefact in this file is from the broken state. `nexus-ops/capture-netpol-state.sh`
+(run with sudo) dumps the ruleset and prints the six counters below side by side with their
+2026-08-04 values. **Run it while isolation is working** — the diff between a good boot and
+a bad one is what would actually identify the mechanism, and there has never been a good
+half to diff against.
+
+**WHAT WAS MEASURED ON 2026-08-04, WHILE BROKEN** — kept as the reference description of
+the failure mode. Proven by the simplest possible test, not inferred: a throwaway namespace
+carrying a textbook `podSelector: {} / policyTypes: [Ingress]` deny-all policy was reachable
+from `tenant-tilak` on **HTTP 200**. That policy has no room to be misconfigured. All eight
+tenants were likewise mutually reachable, on Service IPs AND on direct pod IPs.
+
+**Root cause OF THE BROKEN STATE: the policy chains are fully formed and completely
+ORPHANED.** From `sudo iptables-save -c` taken on 2026-08-04 while the failure was live.
+**These are BROKEN-state numbers — re-measure before assuming they describe today:**
 
 | check | value |
 |---|---|
@@ -243,8 +276,24 @@ slightly FEWER restarts than boots. There has been no in-boot k3s restart recent
 been a `k3s-killall.sh` rather than a `systemctl restart`. If the mechanism is wrong, all 8
 tenants drop for ~30-45s (k3s startup + the measured 7.16s cold start).
 
-**Diagnostic artefacts** kept out of git (scratchpad, 536 and 538 lines); re-create with
-`sudo iptables-save -c`. **`ipset` is NOT installed on this box** — k3s bundles one at
+**TWO SCRIPTS EXIST FOR THIS — do not hand-roll the commands again (added 2026-08-05):**
+  - **`nexus-ops/probe-isolation.sh`** — no sudo. Waits for the API, checks the post-boot
+    network state, confirms all 8 tenants serve 200 through Traefik, then runs the
+    settled-pod probe WITH its mandatory control. Exit `0` enforced / `2` inconclusive
+    (control failed — tests unreadable) / `3` not enforced. **Run it after every boot.**
+    It is the only signal that can see this failure.
+  - **`nexus-ops/capture-netpol-state.sh`** — needs sudo. Dumps `iptables-save -c` raw AND
+    `[pkts:bytes]`-stripped (strip before diffing or the diff is pure noise), lists the
+    ipsets, and prints the six discriminating counters against their 2026-08-04 values,
+    ending in `PRESENT` / `ORPHANED` / `MIXED`.
+**Honest limit on the probe: it has only ever been seen reporting ENFORCED correctly.** The
+one time it reported NOT ENFORCED, that was its own bug (trap 3 under the probe recipe).
+**Treat its first genuine failure with suspicion and confirm by hand** — same discipline as
+the bogus-password control: a check not yet seen failing correctly is not yet trusted.
+
+Older diagnostic artefacts were kept out of git (scratchpad, 536 and 538 lines); the
+2026-08-05 set is in `/home/orcab/isolation-probe-20260805/` (NOT `/tmp`, which is tmpfs
+and is wiped on reboot). **`ipset` is NOT installed on this box** — k3s bundles one at
 `/var/lib/rancher/k3s/data/current/bin/ipset` (needs sudo for the netlink call). Useful
 greps: `-c 'KUBE-POD-FW'` (expect 0 while broken), `-cE '^\[.*\] -A KUBE-ROUTER-FORWARD '`
 (expect 0), `-cE '\-j KUBE-NWPLCY'` (expect 0). When comparing two dumps, STRIP the
@@ -1237,12 +1286,15 @@ Terraform state — reconcile when it happens.
    Scope: **RE-OPENED 2026-08-04 on the isolation half.** The CI/CD half stands: proven to
    fail a build on a real finding (see "CI security gates" below).
    Isolation: all eight tenants have both controls, codified in Terraform and
-   probe-verified (see "Isolation phase" below) — **but as of 2026-08-04 none of the
-   NetworkPolicies are ENFORCED, so the isolation this phase delivered is not in effect.**
-   The objects are correct; the iptables dispatch layer that would apply them does not
-   exist. Full diagnosis at the top of this file. **This phase cannot be called closed
-   again until a settled-pod probe passes on a cluster that has been rebooted since** —
-   the failure may well recur on boot, which is exactly what "done" must survive.
+   probe-verified (see "Isolation phase" below) — **but enforcement is INTERMITTENT. It
+   was absent on 2026-08-04 and present again on the 2026-08-05 boot with nothing
+   fixed in between.** The objects are always correct; what comes and goes is the iptables
+   dispatch layer that applies them. Full diagnosis at the top of this file.
+   **This phase cannot be called closed on a single passing probe.** One good boot is what
+   the failure looks like half the time. Closing it needs the probe passing across
+   SEVERAL boots — enough to distinguish "fixed" from "got lucky" — which one sample
+   structurally cannot do. Run `nexus-ops/probe-isolation.sh` after each boot and record
+   the result; that series is the evidence, not any single run.
    RISK — Traefik selector stability: the NetworkPolicy Traefik exception matches label
    `app.kubernetes.io/name=traefik`, which is Helm-assigned (chart traefik-40.1.3). A Helm
    upgrade that relabels Traefik would silently 502 every tenant carrying this policy —
@@ -1268,12 +1320,13 @@ exact command that confirms it works (kubectl get, curl, psql \dn, etc.). A phas
 verified, not when it looks done.
 
 ## Isolation phase — ROLLOUT COMPLETE (2026-08-02, roster updated 2026-08-03)
-> **⚠ THE "yes, proven" COLUMN BELOW DESCRIBES OBJECTS, NOT BEHAVIOUR, AS OF 2026-08-04.**
-> Every NetworkPolicy here still EXISTS and its spec is still correct — and NONE of them
-> are enforced. Cross-tenant traffic is currently allowed everywhere. The denials recorded
-> in this section were genuine when measured and are NOT true today. See the warning at
-> the top of this file for the root cause (orphaned iptables chains) and the evidence.
-> **Re-run the settled-pod probes before believing any row in this table.**
+> **⚠ THE "yes, proven" COLUMN BELOW DESCRIBES OBJECTS PLUS A POINT-IN-TIME MEASUREMENT.
+> It is NOT a statement about the current boot.** Every NetworkPolicy here exists and its
+> spec is correct — that part is stable. **Whether anything ENFORCES them is intermittent:
+> absent 2026-08-04, present again on the 2026-08-05 boot, nothing fixed in between.**
+> See the warning at the top of this file. **Re-run `nexus-ops/probe-isolation.sh` before
+> believing any row in this table** — on this cluster the table can be entirely accurate
+> and the behaviour still absent.
 
 NetworkPolicy + ResourceQuota are live on every tenant. Exact state as of 2026-08-03:
 
@@ -1403,9 +1456,26 @@ broken" look identical.
     kubectl delete pod persist -n tenant-<src>
 
 Reading the result: a denied call fails to connect, so `kubectl exec` exits **7**
-(CURLE_COULDNT_CONNECT) and `-w '%{http_code}'` prints NOTHING. Piping through `| tail -1`
-will show you an empty line, not "000" — do not read that as an error in the probe. Wrap in
-`sh -c '...; echo "exit=$?"'` if the exit code is needed explicitly.
+(CURLE_COULDNT_CONNECT). Wrap in `sh -c '...; echo "exit=$?"'` if the exit code is needed
+explicitly.
+
+**TRAP 3 — `%{http_code}` DOES print `000` on a denial when `-o /dev/null` is used, and
+this file previously said it prints NOTHING. CORRECTED 2026-08-05.** Both forms exist and
+the difference is not cosmetic:
+    curl -m 8 -s -w '%{http_code}' http://<ip>/                -> denial prints nothing
+    curl -m 8 -s -o /dev/null -w '%{http_code}' http://<ip>/   -> denial prints "000"
+**DECIDE ON THE EXIT CODE, NEVER ON EMPTINESS.** A blocked-detection written as
+`[ -z "$code" ]` classifies every blocked call as REACHED and reports working isolation as
+broken. That is not hypothetical — it happened on 2026-08-05 in
+`nexus-ops/probe-isolation.sh`, which twice reported `*** ISOLATION IS NOT ENFORCED ***`
+against a cluster that was enforcing correctly, with `rc=7 code=000` visible in its own
+output. Caught only because the per-call detail lines were made visible; the verdict line
+alone looked entirely plausible and matched what the reader already expected.
+**This is hard rule #2 inverted — red over green — and it is just as dangerous.** A false
+alarm on a security control burns a maintenance window and teaches everyone to distrust
+the one probe that can see this failure. Correct test:
+    reached  = rc == 0 AND code non-empty AND code != "000"
+    blocked  = anything else
 
 The original seven tenants were rolled using the racy form. Their denials were re-confirmed
 2026-08-02 with the settled-pod method (tilak -> rahul and tilak -> ssmrv both blocked,
