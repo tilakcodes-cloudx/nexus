@@ -86,3 +86,15 @@ logs/
 
 # drift detector cache — machine-generated, per-host, not source
 nexus-ops/drift-state.json
+
+# Output of nexus-ops/render-tenant-spec.py — the tenant spec rendered to YAML
+# for CI's Kubernetes scan. Machine-generated from k8s_provisioner.py on every
+# run, so committing it would create a SECOND copy of the tenant spec that reads
+# as authoritative while being a stale snapshot of the builders.
+#
+# Leading slash for the same anchoring reason as /package-lock.json above: the
+# default --out is a bare `rendered/`, so this ignores it only where the script
+# is actually run from (the repo root). Unanchored, it would also swallow any
+# future nexus-frontend/rendered/ or terraform/rendered/ that someone means to
+# commit.
+/rendered/

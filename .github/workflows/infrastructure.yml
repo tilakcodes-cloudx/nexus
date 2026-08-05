@@ -30,15 +30,34 @@ name: NEXUS Infrastructure Pipeline
 #  and that is the honest description of this platform's delivery model. Set
 #  GITOPS_CLUSTER_ACCESS=true once they do — and add a required reviewer to the
 #  `production` environment first, because it has NO protection rules today.
+#
+#  `security_scan_k8s` (gate 2b) is ADVISORY-ONLY today: it fails the run but is
+#  not a required branch-protection check, so it cannot block a merge. Making it
+#  required needs a skip-job pattern first — the `paths:` filter below means a PR
+#  touching neither terraform/ nor backend/tenants/k8s_provisioner.py never
+#  reports this check at all, and a required check that never reports leaves the
+#  PR stuck on "Expected — waiting for status" forever.
 # ============================================================================
 
 on:
   push:
     branches: [main]
-    paths: ['terraform/**', '.github/workflows/infrastructure.yml']
+    paths:
+      - 'terraform/**'
+      - '.github/workflows/infrastructure.yml'
+      # The Django provisioning path and its renderer. Until 2026-08-05 an edit
+      # to k8s_provisioner.py — the code that builds the workload for 7 of the 8
+      # live tenants — triggered NO CI at all, because this filter only watched
+      # terraform/. See gate 2b.
+      - 'backend/tenants/k8s_provisioner.py'
+      - 'nexus-ops/render-tenant-spec.py'
   pull_request:
     branches: [main]
-    paths: ['terraform/**', '.github/workflows/infrastructure.yml']
+    paths:
+      - 'terraform/**'
+      - '.github/workflows/infrastructure.yml'
+      - 'backend/tenants/k8s_provisioner.py'
+      - 'nexus-ops/render-tenant-spec.py'
   workflow_dispatch:
 
 # Least privilege: the pipeline gets only what it needs.
@@ -137,6 +156,147 @@ jobs:
           severity: CRITICAL
           exit-code: '0'            # report only; base image is upstream-controlled
           format: table
+
+  # =========================================================================
+  # GATE 2b — Is the workload the DJANGO path emits secure?
+  #
+  #   Gate 2 scans terraform/, which describes ssmrv's workload and no other
+  #   tenant's. The remaining seven are provisioned through the platform UI by
+  #   backend/tenants/k8s_provisioner.py, and that spec had never been scanned
+  #   by anything — a scanner reads files, and the provisioner emits Python
+  #   objects. So the majority of live tenants were created by code no security
+  #   gate had ever looked at.
+  #
+  #   render-tenant-spec.py closes that by writing the builders' output to YAML.
+  #   It calls only the PURE builders: no cluster contact, no Django settings,
+  #   nothing that reads a kubeconfig. apiVersion/kind are injected there rather
+  #   than in the provisioner, so scanning does not change the real API contract
+  #   of the path that runs against the live cluster.
+  #
+  #   DELIBERATELY NOT in plan/apply's `needs:`. The tenant workload is
+  #   Django-owned and never reaches the cluster through `terraform apply`, so
+  #   it sits outside that blast radius. This is a sibling of gate 2, not a
+  #   prerequisite of gate 3.
+  # =========================================================================
+  security_scan_k8s:
+    name: Security Scan (Kubernetes specs)
+    runs-on: ubuntu-latest
+    needs: validate
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # Pinned to the version backend/requirements.txt:28 pins, so what CI
+      # renders is what the running backend would actually emit. An unpinned
+      # client could serialize a field differently and quietly turn this gate
+      # into a scan of something the platform does not create.
+      - name: Install the provisioner's dependencies
+        run: pip install kubernetes==36.0.2 pyyaml
+
+      - name: Render the tenant spec from the Django provisioner
+        run: python nexus-ops/render-tenant-spec.py --out rendered/
+
+      - name: Checkov — scan the rendered Kubernetes specs
+        id: checkov_k8s
+        uses: bridgecrewio/checkov-action@master
+        with:
+          directory: rendered/
+          framework: kubernetes
+          quiet: true
+          soft_fail: false          # a finding FAILS the build, same as gate 2
+          output_format: cli,sarif
+          output_file_path: console,checkov-k8s.sarif
+
+      # Reporting, not a gate — same reason as gate 2. Code scanning upload
+      # needs GitHub Advanced Security, which this private repo does not have,
+      # so the step fails with "Resource not accessible by integration". Without
+      # continue-on-error that failure aborts the job and SKIPS the assertions
+      # below, which is exactly how a missing licence silently switched off two
+      # real gates once already.
+      - name: Upload findings to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        continue-on-error: true
+        with:
+          sarif_file: checkov-k8s.sarif
+          category: checkov-k8s
+
+      # Checkov grades these as generic good practice. It has no idea WHICH of
+      # them this platform cannot survive losing, and it cannot express the two
+      # couplings that are load-bearing here (fsGroup tracking runAsUser, and
+      # the unprivileged port the image requires). These assertions name the
+      # field that broke instead of a check id someone has to go look up.
+      - name: Assert the hardening that is load-bearing for THIS platform
+        run: |
+          python3 - <<'PY'
+          import sys
+          import yaml
+
+          def evaluate(doc):
+              pod = doc['spec']['template']['spec']
+              ctr = pod['containers'][0]
+              psc = pod.get('securityContext') or {}
+              csc = ctr.get('securityContext') or {}
+              uid = psc.get('runAsUser')
+              return [
+                  ("pod runAsNonRoot", psc.get('runAsNonRoot') is True),
+                  # The THRESHOLD, not the literal: CKV_K8S_40 is about the
+                  # RANGE (uids under 10000 collide with host accounts), so
+                  # asserting == 10101 would wave through a future edit to 9999
+                  # that re-breaks the check for the exact reason it exists.
+                  ("pod runAsUser > 10000", isinstance(uid, int) and uid > 10000),
+                  ("pod seccompProfile RuntimeDefault",
+                   (psc.get('seccompProfile') or {}).get('type') == 'RuntimeDefault'),
+                  ("automountServiceAccountToken false",
+                   pod.get('automountServiceAccountToken') is False),
+                  ("container allowPrivilegeEscalation false",
+                   csc.get('allowPrivilegeEscalation') is False),
+                  ("container readOnlyRootFilesystem true",
+                   csc.get('readOnlyRootFilesystem') is True),
+                  ("container capabilities.drop == ['ALL']",
+                   (csc.get('capabilities') or {}).get('drop') == ['ALL']),
+                  ("image digest-pinned", '@sha256:' in ctr.get('image', '')),
+              ]
+
+          with open('rendered/deployment.yaml') as fh:
+              doc = yaml.safe_load(fh)
+
+          print("=== rendered tenant Deployment: platform hardening ===")
+          results = evaluate(doc)
+          for label, ok in results:
+              print(f"  {'PASS' if ok else 'FAIL'}  {label}")
+          failed = sum(not ok for _, ok in results)
+
+          # CONTROL. Every assertion above is a comparison that would ALSO
+          # report PASS if it were silently broken — a mistyped key returning
+          # None compared against None, a document that loaded empty. A check
+          # that cannot fail proves nothing (see verify_secretkey.sh and the
+          # docker-exec password check in CLAUDE.md), so the same assertions run
+          # against a deliberately unhardened spec and every one must come back
+          # FAIL.
+          print("\n=== control: the assertions must REJECT an unhardened spec ===")
+          UNHARDENED = {'spec': {'template': {'spec': {'containers': [{'image': 'nginx:alpine'}]}}}}
+          control = evaluate(UNHARDENED)
+          control_ok = not any(ok for _, ok in control)
+          if control_ok:
+              print(f"  PASS  all {len(control)} assertions reject the unhardened spec")
+          else:
+              for label, ok in control:
+                  if ok:
+                      print(f"  BROKEN  {label} — passed against an unhardened spec")
+
+          print("\n" + "=" * 60)
+          if failed or not control_ok:
+              print(f"FAILED — {len(results) - failed}/{len(results)} hardening assertions passed"
+                    f", control {'OK' if control_ok else 'BROKEN'}")
+              sys.exit(1)
+          print(f"ALL HARDENING ASSERTIONS PASSED — {len(results)}/{len(results)}, control OK")
+          sys.exit(0)
+          PY
 
   # =========================================================================
   # GATE 3 — What EXACTLY will change? Show it on the PR before anyone merges.
