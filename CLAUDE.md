@@ -1,44 +1,73 @@
 # NEXUS — Project Context for Claude Code
 
-## ⚠ CROSS-TENANT ISOLATION IS INTERMITTENT — ENFORCED ON THIS BOOT, ABSENT ON 2026-08-04 — READ FIRST
-**CURRENT STATE (2026-08-05, boot 02:39:57): isolation IS ENFORCED. Probe-verified at
-03:31, not assumed.** On 2026-08-04 every NetworkPolicy in this cluster was inert and any
-tenant could reach any other tenant's pods. That is no longer true. **Nothing was fixed in
-between** — no k3s restart, no policy change, no reboot anyone initiated, and the staged
-network fix has NOT been applied. It came back on its own.
+## ⚠ CROSS-TENANT ISOLATION — ENFORCED ACROSS 3 BOOTS INCLUDING A REBOOT (2026-08-05). MECHANISM OF THE 2026-08-04 FAILURE IS STILL UNEXPLAINED — READ FIRST
+**CURRENT STATE (2026-08-05, boot 05:49:07): isolation IS ENFORCED. Probe-verified, not
+assumed.** On 2026-08-04 every NetworkPolicy in this cluster was inert and any tenant could
+reach any other tenant's pods. It has now passed on three consecutive boots, including one
+reboot fired deliberately to test exactly this.
 
     ./nexus-ops/probe-isolation.sh        # exit 0 = enforced, 3 = not, 2 = inconclusive
       control  tilak -> OWN svc 10.43.254.95   rc=0  code=200
       test     tilak -> ssmrv 10.43.8.103      rc=7  code=000   BLOCKED
       test     tilak -> demo2 10.43.65.54      rc=7  code=000   BLOCKED
 
+**THE EVIDENCE SERIES — this is the finding, not any single run.** One good boot is what
+the failure looks like half the time, so the series is the proof:
+
+| boot | started | probe | network fix active? | verdict |
+|---|---|---|---|---|
+| -3 | 02:39:59 | 03:31Z | **NO** — both managers live, `.131`+`.100`, 12 NodeIPs-changed | ENFORCED |
+| -2 | 03:56:40 | 04:00Z | yes — networkd unmanaged, single `.100` | ENFORCED |
+|  0 | 05:49:07 | 05:55Z + re-run 06:0xZ | yes | ENFORCED |
+
+Boot -2 -> boot -1 was a deliberate reboot fired at 04:03Z, capture-gated. **That is the
+first enforced-ACROSS-REBOOT pass, and it is what Phase 6's acceptance criterion asked
+for.** Per-boot probe output is in `/home/orcab/isolation-probe-20260805/`.
+
+**⚠ DO NOT WRITE UP THE NETWORK FIX AS THE CAUSE OF ENFORCEMENT RETURNING. The series
+above REFUTES it, and the refutation is in row 1.** At 03:31Z on boot -3 isolation was
+fully enforced (control 200, both cross-tenant calls rc=7) while the dual-manager fault was
+completely live: `192.168.31.131` AND `192.168.31.100` both on `wlp2s0`, TWO default
+routes, `Network File: /run/systemd/network/zzzz-dracut-default.network`, node InternalIP
+`.131`, and `NodeIPs changed` fired **12 times** that boot. The staged fix file was not
+created until 03:14 and did not take effect until the 03:56 boot. **Enforcement came back
+BEFORE the fix was active.** So the WiFi dual-manager fight is not shown to be the
+isolation-breaker — it is the thing that was fixed in the same window, which is not the
+same claim. Same post-hoc trap the dual-stack hypothesis already fell into below.
+
+**WHAT IS ACTUALLY ESTABLISHED, kept strictly separate:**
+  - **ESTABLISHED:** the node-identity instability (dual IPv4, dual default route, the
+    `.100`/`.131` boot-to-boot flip) had a proven cause and the fix WORKS and HOLDS across
+    reboots. Reproduced on two boots: `Network File: n/a`, `State: routable (unmanaged)`,
+    ONE IPv4 `192.168.31.100`, ONE default route `proto static`.
+  - **ESTABLISHED:** isolation is enforced now and has been across three boots.
+  - **NOT ESTABLISHED:** why it was inert on 2026-08-04, and therefore whether it can
+    recur. Nothing has been shown to cause the orphaned-chain state. **Keep probing every
+    boot.** The "yes, proven" column in the Isolation phase table records OBJECTS plus a
+    point-in-time measurement — it is never a statement about the current boot.
+
+**THE WORKING-STATE iptables CAPTURE NOW EXISTS — this was the single most valuable missing
+artefact and it is collected.** Taken 04:03:05Z on boot -2 while isolation was enforced.
+The dispatch layer that was entirely absent on 2026-08-04 is PRESENT with live counters:
+
+| check | 2026-08-04 (BROKEN) | 2026-08-05 04:03Z (WORKING) |
+|---|---|---|
+| `FORWARD -> KUBE-ROUTER-FORWARD` jump | exists, 2,974 pkts | exists, **[751:1757928]** |
+| rules inside `KUBE-ROUTER-FORWARD` | **0** | **116** |
+| `-j KUBE-NWPLCY` jumps | **0** | **87** |
+| `KUBE-NWPLCY-*` chain decls | 10, all 0 pkts | 10, **traversed** |
+| `KUBE-POD-FW-*` lines | **0** | **464** |
+
+So the failure is precisely and only the middle dispatch layer, confirmed from both sides
+rather than inferred from one. Files (NOT tmpfs, survives reboot):
+`/home/orcab/isolation-probe-20260805/iptables-20260805T040305Z.txt`, the `.stripped.txt`
+twin (strip `[pkts:bytes]` before diffing or the diff is pure noise), and `ipsets-*.txt`.
+**If this recurs, diff a fresh broken capture against that stripped file** — that is the
+comparison that was impossible until now.
+
 **DO NOT DELETE THE 2026-08-04 DIAGNOSIS BELOW.** It is a correct description of the broken
-state and will be needed the next time this recurs. What changed is the CURRENT verdict,
-not the analysis.
-
-**THE INTERMITTENCY IS THE REAL FINDING, and it is worse than a standing failure.** A
-permanently broken control gets found. One that works on most boots and silently does not
-on others passes every spot check anyone runs. **Isolation must therefore be PROBED, never
-assumed, at the start of any session that depends on it.** The "yes, proven" column in the
-Isolation phase table below records OBJECTS plus a point-in-time measurement — it is never
-a statement about the current boot.
-
-**THIS WEAKENS THE LEADING HYPOTHESIS — read this before spending time on it.** Isolation
-is enforced right now while the dual-stack fault is FULLY PRESENT: the node still registers
-`192.168.31.131` AND a rotating IPv6, kubelet still started with
-`--node-ip=192.168.31.131,2409:...`, both network managers are still fighting over
-`wlp2s0`, and `NodeIPs changed` fired 12 times on this boot. If a dual-stack node identity
-were sufficient to make kube-router skip the per-pod chains, isolation would be broken
-right now. It is not. **Dual-stack identity ALONE does not cause the failure.** It may
-still be a contributing input, but it is not the whole mechanism, and the hypothesis below
-must be read under that constraint.
-
-**NO WORKING-STATE iptables CAPTURE EXISTS YET, and it is the single most valuable thing to
-collect.** Every artefact in this file is from the broken state. `nexus-ops/capture-netpol-state.sh`
-(run with sudo) dumps the ruleset and prints the six counters below side by side with their
-2026-08-04 values. **Run it while isolation is working** — the diff between a good boot and
-a bad one is what would actually identify the mechanism, and there has never been a good
-half to diff against.
+state and is now the other half of a real diff. What changed is the CURRENT verdict, not
+the analysis.
 
 **WHAT WAS MEASURED ON 2026-08-04, WHILE BROKEN** — kept as the reference description of
 the failure mode. Proven by the simplest possible test, not inferred: a throwaway namespace
@@ -199,7 +228,44 @@ The general lesson, same family as hard rule #2: **change the input the daemon r
 the literal it is told.** Auto-detection stays correct when the network changes; a pin
 freezes a snapshot of it.
 
-**THE FIX — STAGED 2026-08-05, APPLIES ON NEXT BOOT. Deliberately not activated live.**
+**THE WITHDRAWAL STILL STANDS FOR THE IPv6 CLEANUP, and this needs saying because the
+obvious next move is to re-propose the pin in a new costume.** After 2026-08-05 the node is
+single-IPv4 (`.100`) but still DUAL-STACK: it registers a rotating IPv6 InternalIP and
+kubelet starts `--node-ip=192.168.31.100,2409:...`. The tempting fix is
+`node-ip: 192.168.31.100` in k3s config. **Do not — reason 1 above is now moot (`.100` IS
+the static address, `valid_lft forever`) but reason 2 and the general lesson are not.** A
+literal in k3s's startup is still a frozen snapshot, and it would be pinning around a
+symptom whose input is one `nmcli` call away. Two input-side options, in order:
+  1. `sudo nmcli con mod ORCA-home ipv6.ip6-privacy 0` — stops the RFC 4941 rotation. The
+     node keeps a stable IPv6 InternalIP, so it stays dual-stack; this kills the churn, not
+     the second family. **Correct only now that NM owns the interface** — before the
+     2026-08-05 fix this was a silent no-op against the wrong daemon.
+  2. `sudo nmcli con mod ORCA-home ipv6.method disabled` — removes IPv6 from `wlp2s0`
+     entirely, so k3s auto-detects a single IPv4 and the node object stops carrying an
+     IPv6 InternalIP at all. This is the one that actually makes the node single-stack,
+     and it is a bigger blast radius: anything on this host reaching an IPv6-only
+     destination over WiFi loses it.
+**Neither is urgent and neither is an isolation fix.** Isolation is enforced WITH the
+dual-stack identity fully present (see the refutation above), so this is node-identity
+hygiene — worth doing for the node-exporter target and for a quiet journal, not because
+enforcement depends on it. Whichever is chosen, it changes the input and lets k3s keep
+detecting.
+
+**THE FIX — APPLIED AND HOLDING as of the 03:56 boot 2026-08-05. Reproduced on two
+consecutive boots, so it is not a one-off.** Staged during the 02:39 boot and deliberately
+not activated live; the next boot picked it up exactly as intended. Verified state, both
+boots:
+
+    networkctl status wlp2s0   -> Network File: n/a ; State: routable (unmanaged)
+    ip -o -4 addr show wlp2s0  -> ONE address, 192.168.31.100/24, valid_lft forever
+    ip route show default      -> ONE route, proto static metric 600
+    node InternalIP (IPv4)     -> 192.168.31.100   (the statically declared one)
+
+**The `.100`/`.131` flip, the duplicate IPv4 and the duplicate default route are GONE.**
+That is the whole of what this change claimed it would fix, and it delivered it. What it
+did NOT do is explained under PREDICTION below — read that before reading a still-climbing
+flap counter as a failure.
+
 One new file, which takes `wlp2s0` away from networkd and leaves it to NetworkManager as
 netplan already declares:
 
@@ -230,32 +296,39 @@ letting the next boot apply it is strictly cleaner.
     satisfied by `NetworkManager-wait-online` (active). The unit this change starves of
     managed links is already not the one carrying the target.
 
-**Verify after the next boot (all four):**
-    networkctl status wlp2s0 | grep -E "Network File|Address"   # want Network File: n/a
-    ip -o -4 addr show wlp2s0                                   # want ONE address, .100
+**Re-verify after any boot (all four) — these are the commands, with the 2026-08-05 results:**
+    networkctl status wlp2s0 | grep -E "Network File|Address"   # got: n/a          PASS
+    ip -o -4 addr show wlp2s0                                   # got: ONE, .100    PASS
     kubectl get node orcab -o jsonpath='{range .status.addresses[*]}{.type}={.address}{"\n"}{end}'
-    journalctl -u k3s -b | grep -m1 "node-ip="                  # want no second family
+                                          # got: .100 AND an IPv6 InternalIP   STILL DUAL-STACK
+    journalctl -u k3s -b | grep -m1 "node-ip="
+                                          # got: --node-ip=192.168.31.100,2409:...  STILL DUAL-STACK
 
-**PREDICTION, so a partial result is not misread as failure: this will NOT zero the flap
-counter.** `use_tempaddr = 2` comes from `/usr/lib/sysctl.d/55-ipv6-privacy.conf`, a
-DISTRO default, not from networkd — so once NM alone owns the interface it inherits the
-same setting and the rotating IPv6 temporaries return. What this change definitively fixes
-is the two-manager race, the dual IPv4, and the boot-to-boot `.100`/`.131` flip. **If
-`NodeIPs changed` keeps climbing afterwards, the follow-up is
-`sudo nmcli con mod ORCA-home ipv6.ip6-privacy 0`** — which is correct only AFTER this
-change, because NetworkManager does not own those addresses today and the command would
-currently be a silent no-op against the wrong daemon.
+**PREDICTION CONFIRMED, exactly as written — it did NOT zero the flap counter, and that is
+not a failure.** `use_tempaddr = 2` comes from `/usr/lib/sysctl.d/55-ipv6-privacy.conf`, a
+DISTRO default, not from networkd, so once NM alone owned the interface it inherited the
+same setting and the rotating IPv6 temporaries came straight back. Measured: `NodeIPs
+changed` fired **12 times on boot -3** (fix inactive) and **2 times on boot 0** (fix
+active) — a large drop, because half the churn was the two-manager fight, but not zero,
+because the IPv6 privacy rotation is untouched. All-boots counter 2,223 -> 2,248.
+**The node still registers an IPv6 InternalIP and kubelet still starts dual-stack. That is
+the remaining half and it is a SEPARATE item** — see NEXT below.
 
-**STILL NOT PROVEN — keep the two links of the chain separate:**
-  - **ANSWERED:** why the node's identity is dual-stack and unstable. Two network managers.
-    Above, from config and daemon state.
-  - **STILL A HYPOTHESIS:** that this dual-stack identity is what makes kube-router skip
-    the per-pod firewall chains. Nothing has been shown aborting for this reason; the k3s
-    journal logs a clean network-policy-controller start with no IPv6 error, exactly as
-    recorded before. **Do not write this up as the cause of the isolation failure.** What
-    changed on 2026-08-05 is that the instability now has a proven cause and a low-risk
-    fix — not that enforcement is explained. Whether isolation returns is the TEST, and
-    per Phase 6 it must survive a reboot before isolation counts as closed.
+**STILL NOT PROVEN — keep the two links of the chain separate. The 2026-08-05 series made
+this MORE important, not less:**
+  - **ANSWERED:** why the node's identity was dual-*IPv4* and unstable. Two network
+    managers. Fix applied and holding across two boots.
+  - **REFUTED as a sufficient cause:** that a dual-stack node identity is what makes
+    kube-router skip the per-pod firewall chains. Isolation is enforced RIGHT NOW with the
+    node carrying an IPv6 InternalIP and kubelet started `--node-ip=192.168.31.100,2409:...`.
+    If dual-stack identity were sufficient, isolation would be broken. It is not.
+  - **ALSO REFUTED as a sufficient cause:** the two-manager fight itself. Isolation was
+    enforced at 03:31Z on boot -3 with both managers live and both IPv4s present — see the
+    evidence series at the top of this file.
+  - **SO: the 2026-08-04 failure has NO established mechanism.** Two leading candidates
+    have now each been shown present-while-working. **Do not write either up as the cause.**
+    What 2026-08-05 delivered is a real fix for node-identity instability, a working-state
+    iptables capture to diff against, and three enforced boots — not an explanation.
 
 **Prediction to check afterwards, not a claim:** this may also fix the node-exporter scrape
 that times out against `192.168.31.100` — a target registered when the node had a different
@@ -300,14 +373,15 @@ greps: `-c 'KUBE-POD-FW'` (expect 0 while broken), `-cE '^\[.*\] -A KUBE-ROUTER-
 `[pkts:bytes]` prefix first or the diff is pure noise.
 
 ## STOPPED HERE (2026-08-03)
-**Phase 1 is CLOSED. Phase 6's CI half is CLOSED; its ISOLATION half is CURRENTLY NOT
-ENFORCED — see the warning above before reading the rest of this section.**
+**Phase 1 is CLOSED. Phase 6 is CLOSED — both halves, as of 2026-08-05. See the warning
+above for what "closed" does and does not mean here.**
 - **Isolation:** all EIGHT tenants (ssmrv, demo2, tilak, chaitanya, testing, jb, rahul,
   helpinghearts) carry a NetworkPolicy AND a ResourceQuota, all probe-verified on both
   sides — reachable through Traefik (200) and denied cross-tenant. Details: "Isolation
-  phase" below. **The OBJECTS are still all present and correct. What changed on
-  2026-08-04 is that nothing enforces them** — the verified denials above are no longer
-  true in the live cluster.
+  phase" below. **Enforcement was absent on 2026-08-04 and has passed on three consecutive
+  boots since, including a deliberate reboot.** The objects were correct throughout; what
+  came and went is the iptables dispatch layer. The mechanism of the 2026-08-04 failure
+  remains unexplained — probe every boot.
   **This IS now self-maintaining, as of 2026-08-03 (commit 1cd1070).** The Django
   provisioning path emits both controls itself, so a tenant created through the UI arrives
   isolated instead of waiting for a human to edit terraform.tfvars. `helpinghearts` is the
@@ -645,10 +719,16 @@ dashboard, **not a pager** (this box has no mail transport or push channel). And
 `SuccessExitStatus` is deliberately unset, outstanding drift alerts EVERY HOUR until
 someone reconciles it — intended pressure, but it will nag.
 
-NEXT: Phase 5 (file/media storage) or Phase 7 (front-end polish). Scale-to-zero stays
-paused until tenant workloads justify it — see the Phase 3 note above. The drift
-detector's auto-reconcile half stays unbuilt until the detector has produced real
-drift-frequency data.
+NEXT: Phase 5 (file/media storage) or Phase 7 (front-end polish), now that Phase 6 is
+closed. Scale-to-zero stays paused until tenant workloads justify it — see the Phase 3
+note above. The drift detector's auto-reconcile half stays unbuilt until the detector has
+produced real drift-frequency data.
+**Small open item, its own task, NOT part of any phase: node-identity IPv6 cleanup.** The
+node still carries a rotating IPv6 InternalIP and kubelet still starts dual-stack, so
+`NodeIPs changed` still fires ~2x per boot instead of 0. **Do NOT fix it by pinning
+`node-ip`** — see the withdrawal block at the top of this file for the two input-side
+`nmcli` options and their trade-off. Isolation does not depend on it; the node-exporter
+target might.
 **Phase 7 is NOT started** — but three honesty fixes landed on the `/tenants` card on
 2026-08-04 (commit 3624a7e) because they were founding-principle violations, not polish:
 the status dot, the pod count and the emoji picker were all decoration. Details and the
@@ -955,15 +1035,28 @@ Terraform state — reconcile when it happens.
   UI will report success. Nothing in the provisioning path consults H3. That is a real gap
   for Phase 7 or whenever self-service onboarding is taken seriously, and it is a
   capacity-admission problem, not a bug in anything that exists today.
-- **node-exporter is DOWN and has been for a while — NOT diagnosed (found 2026-08-03).**
-  The scrape target `serviceMonitor/monitoring/kube-prometheus-stack-prometheus-node-exporter/0`
-  reports `health: down`, `lastError: Get "http://192.168.31.100:9100/metrics": context
-  deadline exceeded`. **Consequence: there are NO host-level CPU/memory/power series in
-  Prometheus.** `count(node_memory_MemTotal_bytes)` returns 0 right now; only 3 series
-  survive over 7d. This BLOCKS the host-utilisation row on the cost dashboard (rendered
-  there as `BLOCKED`, not faked) and would block any future host-level cost or capacity
-  work.
-  What makes it strange, and what NOT to re-derive:
+- **node-exporter — WAS DOWN since ~2026-08-03, is UP as of 2026-08-05. The prediction in
+  this entry was CONFIRMED: the network fix recovered it, nobody touched node-exporter.**
+  Measured 06:05Z on the 05:49 boot:
+        pool:   serviceMonitor/monitoring/kube-prometheus-stack-prometheus-node-exporter/0
+        url:    http://192.168.31.100:9100/metrics
+        health: up          lastError: ''
+        count({__name__=~"node_.+"})            -> 2581 series   (was 3 over 7d)
+        count(node_memory_MemTotal_bytes)       -> 1             (was 0)
+  **Host-level CPU/memory series exist again**, so the cost dashboard's host-utilisation
+  row is no longer structurally BLOCKED and a measured wattage input is back on the table —
+  the 25 W figure in H5 is an assumption purely because of this outage.
+  **Honest limit, same discipline as everything else here: the CORRELATION is strong and
+  the MECHANISM is still not proven.** The scrape URL is unchanged (`.100` throughout) —
+  what changed is that `.100` is now the interface's only IPv4 with a single default route,
+  instead of a `secondary` address competing with a DHCP `.131` and a second default route.
+  Pod -> host-IP return-path/source-address selection under that split is the plausible
+  story and fits "reachable from the host, times out from inside the pod", but nothing was
+  instrumented to show it. **If it goes down again, that is the thing to capture.**
+  ORIGINAL DIAGNOSIS, kept because it will be needed if this recurs:
+  The scrape target reported `health: down`, `lastError: Get
+  "http://192.168.31.100:9100/metrics": context deadline exceeded`.
+  What made it strange, and what NOT to re-derive:
     - The pod is healthy — `Running 1/1`, `hostNetwork: true`, listening on `*:9100`.
     - **From the host both addresses answer 200**: `curl http://192.168.31.100:9100/metrics`
       and `http://192.168.31.131:9100/metrics` both succeed. Both IPs are live on `wlp2s0`
@@ -978,15 +1071,20 @@ Terraform state — reconcile when it happens.
       the top-of-file block); after it lands, `.100` becomes the single, stable IPv4 — and
       it is already what flannel picked. **Re-check this target BEFORE doing any other work
       here, and treat a fix as a prediction confirmed rather than a coincidence.**
+      **-> That is exactly what happened. The fix landed on the 03:56 boot and the target
+      is UP with no one restarting node-exporter, as predicted. See the header of this
+      entry for the measurement and for the mechanism caveat.**
     - So it is reachable from the node but times out from inside the Prometheus pod. That
       points at pod -> host-IP networking (flannel/cni routing), NOT at node-exporter being
       broken. **Do not start by restarting node-exporter — it is not the thing that is
       failing.**
     - It is NOT the Traefik `:9100` metrics port: Traefik declares 9100 as a CONTAINER port
       with no hostPort, so there is no host-level conflict. Checked, ruled out.
-  Needs its own investigation. Low priority only because nothing tenant-facing depends on
-  it — but it is the reason the cost dashboard cannot show host utilisation or a measured
-  wattage, and the 25 W figure there is an assumption purely because of this.
+  **The "needs its own investigation" that used to close this entry is now OPTIONAL** —
+  the target is up and the series are back. What remains is the unproven mechanism above,
+  which only matters if it recurs. **The cost dashboard has not been revisited**: its
+  host-utilisation row and the 25 W assumption were written while these series did not
+  exist, and nobody has yet gone back to use them. That is a Phase 3 follow-up, not a bug.
 - **Uncommitted work predating 2026-08-03 — one RESOLVED, one still open.**
     - `backend/tenants/k8s_provisioner.py` — **RESOLVED 2026-08-03, committed as 1cd1070.**
       It was indeed the isolation-gap fix. It was reviewed and, better, it had already been
@@ -1283,18 +1381,21 @@ Terraform state — reconcile when it happens.
 5. File/media storage — writable per-tenant volume (also solves large media like videos).
 6. Isolation + CI/CD security gates — NetworkPolicy+quotas for all tenants (canary on demo2
    first), verify SAST/SCA/IaC scanning fail builds on findings.
-   Scope: **RE-OPENED 2026-08-04 on the isolation half.** The CI/CD half stands: proven to
-   fail a build on a real finding (see "CI security gates" below).
-   Isolation: all eight tenants have both controls, codified in Terraform and
-   probe-verified (see "Isolation phase" below) — **but enforcement is INTERMITTENT. It
-   was absent on 2026-08-04 and present again on the 2026-08-05 boot with nothing
-   fixed in between.** The objects are always correct; what comes and goes is the iptables
-   dispatch layer that applies them. Full diagnosis at the top of this file.
-   **This phase cannot be called closed on a single passing probe.** One good boot is what
-   the failure looks like half the time. Closing it needs the probe passing across
-   SEVERAL boots — enough to distinguish "fixed" from "got lucky" — which one sample
-   structurally cannot do. Run `nexus-ops/probe-isolation.sh` after each boot and record
-   the result; that series is the evidence, not any single run.
+   Scope: **CLOSED 2026-08-05 — both halves.** The CI/CD half was already proven to fail a
+   build on a real finding (see "CI security gates" below).
+   Isolation: all eight tenants have both controls, codified in Terraform, and enforcement
+   is **probe-verified across THREE consecutive boots including one deliberate reboot**
+   (04:03Z, capture-gated). That series — not any single run — is what met the acceptance
+   criterion this entry previously set: enough boots to distinguish "fixed" from "got
+   lucky". Evidence table at the top of this file.
+   **Closed on the criterion, NOT on an explanation. Read this before treating it as
+   settled.** The mechanism of the 2026-08-04 inert-chain failure is still unknown, and
+   both leading candidates (the two-manager WiFi fight; dual-stack node identity) have now
+   each been observed PRESENT while isolation worked, so neither is the cause. What makes
+   the closure defensible rather than optimistic is that a **working-state iptables capture
+   now exists** to diff a future failure against, which is the one thing that was missing.
+   **Keep running `nexus-ops/probe-isolation.sh` after every boot.** It is still the only
+   signal that can see this failure, and closure does not change that.
    RISK — Traefik selector stability: the NetworkPolicy Traefik exception matches label
    `app.kubernetes.io/name=traefik`, which is Helm-assigned (chart traefik-40.1.3). A Helm
    upgrade that relabels Traefik would silently 502 every tenant carrying this policy —
@@ -1322,11 +1423,11 @@ verified, not when it looks done.
 ## Isolation phase — ROLLOUT COMPLETE (2026-08-02, roster updated 2026-08-03)
 > **⚠ THE "yes, proven" COLUMN BELOW DESCRIBES OBJECTS PLUS A POINT-IN-TIME MEASUREMENT.
 > It is NOT a statement about the current boot.** Every NetworkPolicy here exists and its
-> spec is correct — that part is stable. **Whether anything ENFORCES them is intermittent:
-> absent 2026-08-04, present again on the 2026-08-05 boot, nothing fixed in between.**
-> See the warning at the top of this file. **Re-run `nexus-ops/probe-isolation.sh` before
-> believing any row in this table** — on this cluster the table can be entirely accurate
-> and the behaviour still absent.
+> spec is correct — that part is stable. **Enforcement was ABSENT on 2026-08-04 and has
+> passed on three consecutive boots since (2026-08-05, including a deliberate reboot), but
+> the mechanism of that failure is still unexplained.** See the warning at the top of this
+> file. **Re-run `nexus-ops/probe-isolation.sh` before believing any row in this table** —
+> on this cluster the table can be entirely accurate and the behaviour still absent.
 
 NetworkPolicy + ResourceQuota are live on every tenant. Exact state as of 2026-08-03:
 
