@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Nav from '@/components/Nav';
 import LightningRing from '@/components/LightningRing';
-import { connectThreatFeed, securityAttack } from '@/lib/api';
+import { connectThreatFeed, securityAttack, securityPosture } from '@/lib/api';
 import { useRequireSuperAdmin } from '@/lib/guards';
 
 const CSS = `
@@ -68,7 +68,23 @@ const CSS = `
 .p-sec .layer{display:flex;align-items:center;gap:12px;padding:11px 0;border-bottom:1px solid rgba(120,150,200,.06)}.p-sec .layer:last-child{border:none}
 .p-sec .layer .dot{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);flex:none}
 .p-sec .layer .info{flex:1}.p-sec .layer .nm{font-weight:600;font-size:13px}.p-sec .layer .sub{font-family:'JetBrains Mono';font-size:10px;color:var(--dim);margin-top:2px}
-.p-sec .layer .badge{font-family:'JetBrains Mono';font-size:9.5px;letter-spacing:.1em;color:var(--green);border:1px solid rgba(74,222,128,.3);border-radius:100px;padding:3px 10px}
+.p-sec .layer .badge{font-family:'JetBrains Mono';font-size:9.5px;letter-spacing:.1em;color:var(--green);border:1px solid rgba(74,222,128,.3);border-radius:100px;padding:3px 10px;white-space:nowrap}
+/* Status drives colour. There is no default-green: a layer must report ok to
+   look ok, and 'unknown' is visually distinct from both ok and down — it is
+   neither reassurance nor alarm. */
+.p-sec .layer.s-ok .dot{background:var(--green);box-shadow:0 0 8px var(--green)}
+.p-sec .layer.s-ok .badge{color:var(--green);border-color:rgba(74,222,128,.3)}
+.p-sec .layer.s-degraded .dot{background:#FBBF24;box-shadow:0 0 8px #FBBF24}
+.p-sec .layer.s-degraded .badge{color:#FBBF24;border-color:rgba(251,191,36,.35)}
+.p-sec .layer.s-down .dot{background:#F43F5E;box-shadow:0 0 8px #F43F5E}
+.p-sec .layer.s-down .badge{color:#F43F5E;border-color:rgba(244,63,94,.4)}
+.p-sec .layer.s-unknown .dot{background:#64748B;box-shadow:none}
+.p-sec .layer.s-unknown .badge{color:#94A3B8;border-color:rgba(148,163,184,.3)}
+.p-sec .layer .det{font-family:'JetBrains Mono';font-size:9.5px;color:var(--dim);margin-top:3px;line-height:1.45}
+.p-sec .layer .tier{font-family:'JetBrains Mono';font-size:8.5px;letter-spacing:.12em;color:var(--dim);margin-left:8px;opacity:.8}
+.p-sec .layer .err{font-family:'JetBrains Mono';font-size:9.5px;color:#F43F5E;margin-top:3px}
+.p-sec .postnote{font-family:'JetBrains Mono';font-size:9.5px;color:var(--dim);padding:0 16px 14px;line-height:1.5}
+.p-sec .postfail{font-family:'JetBrains Mono';font-size:10px;color:#F43F5E;padding:14px 16px;line-height:1.5}
 
 @keyframes redflash{0%,100%{background:radial-gradient(140% 120% at 72% 50%,rgba(34,224,255,.06),rgba(6,10,18,.6))}40%{background:radial-gradient(140% 120% at 50% 50%,rgba(244,63,94,.22),rgba(20,4,8,.7))}}
 @keyframes slam{0%{transform:scale(1)}30%{transform:scale(1.18);box-shadow:0 0 60px rgba(74,222,128,.8)}100%{transform:scale(1)}}
@@ -78,23 +94,61 @@ const CSS = `
 @keyframes banshake{0%,100%{transform:translateX(0)}20%{transform:translateX(-5px)}60%{transform:translateX(5px)}}
 `;
 
-const LAYERS = [
-  ['Honeypot :2222', 'fake SSH \u00b7 lures & logs attackers'],
-  ['Fail2Ban', '2 jails \u00b7 auto-ban on brute-force'],
-  ['UFW Firewall', 'deny-by-default \u00b7 iptables DROP'],
-  ['NetworkPolicy (K8s)', 'deny-by-default per tenant'],
-  ['Schema Isolation', 'Postgres schema-per-tenant'],
-  ['TLS Everywhere', 'cert-manager \u00b7 per-tenant certs'],
+// These six used to be the DATA for this panel, each rendered with a hardcoded
+// <span className="badge">ACTIVE</span>. Nothing checked anything: if fail2ban
+// died the page still said ACTIVE. Every claim happened to be true when it was
+// finally audited (2026-08-07), which is exactly what made it dangerous.
+//
+// The panel now renders /api/infra/security-posture. This array survives ONLY
+// as the skeleton shown while the first request is in flight — it carries no
+// status, because a placeholder must never imply health.
+const LAYER_SKELETON = [
+  'Honeypot', 'Fail2Ban', 'UFW Firewall',
+  'NetworkPolicy (K8s)', 'Schema Isolation', 'TLS Everywhere',
 ];
+
+// Status -> badge word. Deliberately NOT a green/red binary: 'unknown' has to
+// read as "we could not tell", which is different from both pass and fail.
+const STATUS_WORD = {
+  ok: 'ACTIVE', degraded: 'DEGRADED', down: 'DOWN', unknown: 'UNKNOWN',
+};
 
 export default function SecurityPage() {
   useRequireSuperAdmin();
   const [alert, setAlert] = useState(false);
   const [wsLive, setWsLive] = useState(false);
   const [attacking, setAttacking] = useState(false);
+  // Defence-layer posture from /api/infra/security-posture.
+  // null = first request still in flight. On failure this stays null and
+  // postureErr is set, so the panel renders the REAL error — never a green
+  // badge and never a silent zero.
+  const [posture, setPosture] = useState(null);
+  const [postureErr, setPostureErr] = useState(null);
   const fieldRef = useRef(null);
   const attackerRef = useRef(null);
   const coreRef = useRef(null);
+
+  // Poll every 30s, not every 3s: the six checks cost ~1.1s wall clock
+  // (three kubectl calls dominate) and none of these states change second to
+  // second. A frozen badge is its own lie, so it does refresh — just not hot.
+  useEffect(() => {
+    let dead = false;
+    const load = async () => {
+      const res = await securityPosture();
+      if (dead) return;
+      if (res.ok && res.data) {
+        setPosture(res.data);
+        // ok:false means the CHECKER failed, not that the platform is bad.
+        setPostureErr(res.data.ok ? null : (res.data.error || 'posture check failed'));
+      } else {
+        setPosture(null);
+        setPostureErr(res.error || 'unreachable');
+      }
+    };
+    load();
+    const iv = setInterval(load, 30000);
+    return () => { dead = true; clearInterval(iv); };
+  }, []);
   const counts = useRef({ att: 0, blk: 0 });
 
   useEffect(() => {
@@ -209,10 +263,56 @@ export default function SecurityPage() {
             <div className="feed" id="sec-feed"><div className="empty">Perimeter clean.<br /><span style={{ fontSize: 10 }}>Hit "Simulate Attack" or attack from your phone.</span></div></div>
           </div>
           <div className="panel">
-            <div className="ph"><div className="t">DEFENSE IN DEPTH \u00b7 <b>6 layers active</b></div></div>
-            <div className="layers">
-              {LAYERS.map((l) => <div className="layer" key={l[0]}><span className="dot" /><div className="info"><div className="nm">{l[0]}</div><div className="sub">{l[1]}</div></div><span className="badge">ACTIVE</span></div>)}
+            <div className="ph">
+              <div className="t">DEFENSE IN DEPTH \u00b7 <b>{
+                postureErr ? 'unavailable'
+                  : !posture ? 'checking\u2026'
+                  : `${posture.summary.ok}/${posture.summary.total} ok \u00b7 ${posture.summary.proven} proven`
+              }</b></div>
             </div>
+
+            {/* Three states, and none of them is "assume green". */}
+            {postureErr ? (
+              <div className="postfail">
+                Cannot read defence-layer status \u2014 <b>these layers are NOT known to be
+                active</b>.<br />{postureErr}
+                <br /><br />This panel used to print ACTIVE unconditionally. It no longer
+                claims anything it has not measured.
+              </div>
+            ) : !posture ? (
+              <div className="layers">
+                {LAYER_SKELETON.map((n) => (
+                  <div className="layer s-unknown" key={n}>
+                    <span className="dot" />
+                    <div className="info"><div className="nm">{n}</div><div className="sub">checking\u2026</div></div>
+                    <span className="badge">\u2014</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <>
+                <div className="layers">
+                  {posture.layers.map((l) => (
+                    <div className={`layer s-${l.status}`} key={l.key} title={(l.evidence || []).join('\n')}>
+                      <span className="dot" />
+                      <div className="info">
+                        <div className="nm">{l.name}<span className="tier">{l.tier}</span></div>
+                        <div className="sub">{l.subtitle}</div>
+                        {l.detail ? <div className="det">{l.detail}</div> : null}
+                        {l.error ? <div className="err">check failed: {l.error}</div> : null}
+                      </div>
+                      <span className="badge">{STATUS_WORD[l.status] || l.status.toUpperCase()}</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="postnote">
+                  Checked {posture.checked_at} \u00b7 read-only, unprivileged.
+                  PROVEN = observed working \u00b7 RUNNING = daemon alive \u00b7
+                  CONFIGURED = intent readable, runtime not \u00b7 UNVERIFIABLE = cannot be
+                  checked right now.
+                </div>
+              </>
+            )}
           </div>
         </div>
       </div>

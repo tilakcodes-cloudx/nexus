@@ -180,6 +180,16 @@ export async function driftReport() {
   } catch (e) { return { ok: false, error: String(e), data: null }; }
 }
 
+// Live status of the six /security defence layers. Those badges rendered a
+// hardcoded ACTIVE until 2026-08-07 — nothing checked anything.
+export async function securityPosture() {
+  try {
+    const r = await authedFetch(`${API_BASE}/api/infra/security-posture`, { cache: 'no-store' });
+    if (!r.ok) throw new Error('status ' + r.status);
+    return { ok: true, data: await r.json() };
+  } catch (e) { return { ok: false, error: String(e), data: null }; }
+}
+
 export async function cordonNode(node, action) {
   try {
     const r = await authedFetch(`${API_BASE}/api/infra/cordon`, {
