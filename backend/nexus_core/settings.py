@@ -24,7 +24,31 @@ if not SECRET_KEY:
     )
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+#
+# Read from backend/.env, and FAIL CLOSED: anything other than an explicit
+# affirmative is False. A missing or misspelled DEBUG line yields False, which
+# is the safe direction — the previous failure mode was the opposite.
+#
+# This was HARDCODED `DEBUG = True` until 2026-08-07, on a node serving a real
+# tenant. Two consequences, and the second is the one that bit:
+#   1. Django rendered full debug pages — stack traces, settings, SQL — to
+#      anyone who could trigger an exception. See the ALLOWED_HOSTS gotcha in
+#      CLAUDE.md, where `Host: 192.168.31.131` returning a debug page was being
+#      used as a DIAGNOSTIC. That discriminator changes shape now: with
+#      DEBUG False it is a plain 404, not a debug page.
+#   2. Because it was a literal, it did not read this .env value at all — so
+#      `DEBUG=True` in .env was inert, and any guard written as
+#      `if not settings.DEBUG` could never fire on this node. That is how
+#      seed_dev_data's first guard was nearly useless; see
+#      guard_not_production() in tenants/management/commands/seed_dev_data.py.
+#
+# Static files are unaffected by this flip: this process runs under uvicorn
+# (nexus_core.asgi:application), not `runserver`, so django.contrib.staticfiles
+# never served them in the first place — /static/admin/css/base.css was already
+# 404 with DEBUG True. Django admin renders unstyled either way. If admin
+# styling is ever wanted, that needs STATIC_ROOT + collectstatic + a real
+# static handler, which is a separate change.
+DEBUG = os.getenv('DEBUG', 'False').strip().lower() in ('1', 'true', 'yes', 'on')
 
 # Host-header validation is ENFORCED — no '*'. The leading-dot entries are
 # Django subdomain wildcards: '.orcanexus.online' matches the bare domain AND
