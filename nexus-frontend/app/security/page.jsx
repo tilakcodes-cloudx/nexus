@@ -99,7 +99,7 @@ const CSS = `
 // died the page still said ACTIVE. Every claim happened to be true when it was
 // finally audited (2026-08-07), which is exactly what made it dangerous.
 //
-// The panel now renders /api/infra/security-posture. This array survives ONLY
+// The panel now renders /api/security/posture. This array survives ONLY
 // as the skeleton shown while the first request is in flight — it carries no
 // status, because a placeholder must never imply health.
 const LAYER_SKELETON = [
@@ -118,7 +118,7 @@ export default function SecurityPage() {
   const [alert, setAlert] = useState(false);
   const [wsLive, setWsLive] = useState(false);
   const [attacking, setAttacking] = useState(false);
-  // Defence-layer posture from /api/infra/security-posture.
+  // Defence-layer posture from /api/security/posture.
   // null = first request still in flight. On failure this stays null and
   // postureErr is set, so the panel renders the REAL error — never a green
   // badge and never a silent zero.
