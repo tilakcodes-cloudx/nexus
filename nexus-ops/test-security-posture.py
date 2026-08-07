@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Failmodes test for backend/infra/security_posture.py.
+Failmodes test for backend/security/posture.py.
 
 WHY THIS EXISTS
 ---------------
@@ -29,7 +29,7 @@ os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'nexus_core.settings')
 import django                                        # noqa: E402
 django.setup()
 
-from infra import security_posture as sp             # noqa: E402
+from security import posture as sp             # noqa: E402
 
 PASS = FAIL = 0
 FAILURES = []

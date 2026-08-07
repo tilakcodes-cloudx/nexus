@@ -42,3 +42,47 @@ def status(request):
     except Exception:
         pass
     return Response({'ok': True, 'currently_banned': banned, 'total_banned': total})
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def posture(request):
+    """Live status of the six defence layers rendered on /security.
+
+    Those badges were hardcoded ACTIVE until 2026-08-07 — see
+    security/posture.py for the full why and for the tier model.
+
+    `ok` follows the drift endpoint's convention: it means THIS ANSWER IS
+    TRUSTWORTHY, not that everything is green. A layer reporting `down` is a
+    successful detection and still returns ok:true. ok:false is reserved for
+    "the check apparatus itself failed", i.e. every single layer errored.
+    """
+    import time
+    from . import posture as posture_mod
+
+    layers = posture_mod.collect()
+    errored = [l for l in layers if l['error']]
+
+    payload = {
+        'checked_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+        'read_only': True,
+        'privileged': False,
+        'tier_meaning': {
+            'PROVEN': 'directly observed the control doing its job',
+            'RUNNING': 'daemon is alive and holding its configuration',
+            'CONFIGURED': 'intent is readable, runtime is not',
+            'UNVERIFIABLE': 'the check cannot be performed right now',
+        },
+        'layers': layers,
+        'summary': posture_mod.summarise(layers),
+    }
+
+    if len(errored) == len(layers) and layers:
+        return Response({
+            'ok': False,
+            'error': 'every layer check failed — this is a fault in the checker, '
+                     'not a reading of the platform. First error: %s' % errored[0]['error'],
+            **payload,
+        }, status=200)
+
+    return Response({'ok': True, 'errored_layers': len(errored), **payload})

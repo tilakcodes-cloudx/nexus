@@ -184,7 +184,7 @@ export async function driftReport() {
 // hardcoded ACTIVE until 2026-08-07 — nothing checked anything.
 export async function securityPosture() {
   try {
-    const r = await authedFetch(`${API_BASE}/api/infra/security-posture`, { cache: 'no-store' });
+    const r = await authedFetch(`${API_BASE}/api/security/posture`, { cache: 'no-store' });
     if (!r.ok) throw new Error('status ' + r.status);
     return { ok: true, data: await r.json() };
   } catch (e) { return { ok: false, error: String(e), data: null }; }

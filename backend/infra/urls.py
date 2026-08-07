@@ -13,5 +13,4 @@ urlpatterns = [
     path('nodes', views.nodes, name='infra-nodes'),
     path('cost', views.cost_report, name='infra-cost'),
     path('drift', views.drift_report, name='infra-drift'),
-    path('security-posture', views.security_posture, name='infra-security-posture'),
 ]
