@@ -1,18 +1,55 @@
 # NEXUS — Project Context for Claude Code
 
-## ⚠ CROSS-TENANT ISOLATION — ENFORCED ACROSS 3 BOOTS INCLUDING A REBOOT (2026-08-05). MECHANISM OF THE 2026-08-04 FAILURE IS STILL UNEXPLAINED — READ FIRST
-**CURRENT STATE (2026-08-05, boot 05:49:07): isolation IS ENFORCED. Probe-verified, not
-assumed.** On 2026-08-04 every NetworkPolicy in this cluster was inert and any tenant could
-reach any other tenant's pods. It has now passed on three consecutive boots, including one
-reboot fired deliberately to test exactly this.
+## ⚠ CROSS-TENANT ISOLATION — LAST PROVEN 2026-08-07. **THE PLATFORM IS NOW SINGLE-TENANT, SO IT CANNOT BE RE-VERIFIED** — READ FIRST
+**CURRENT STATE (2026-08-07): only `tilak` is live. There is NO second tenant, so the
+cross-tenant probe HAS NO TARGET and cannot be run at all.** This is not a failure and not
+a pass — it is an absence of evidence, and it must not be recorded as either. The
+NetworkPolicy object on tilak exists and its spec is correct; whether the iptables dispatch
+layer would actually enforce it is **unknown as of today** and stays unknown until a second
+tenant exists.
 
-    ./nexus-ops/probe-isolation.sh        # exit 0 = enforced, 3 = not, 2 = inconclusive
-      control  tilak -> OWN svc 10.43.254.95   rc=0  code=200
-      test     tilak -> ssmrv 10.43.8.103      rc=7  code=000   BLOCKED
-      test     tilak -> demo2 10.43.65.54      rc=7  code=000   BLOCKED
+**THE LAST GENUINE VERIFICATION — 2026-08-07, and it was a real one.** For about 8 hours a
+second tenant (`aipets`, UI-created, since torn down) was live, and isolation was probed
+BOTH DIRECTIONS with controls on each side, settled-pod method:
 
-**THE EVIDENCE SERIES — this is the finding, not any single run.** One good boot is what
-the failure looks like half the time, so the series is the proof:
+| call | rc | code | verdict |
+|---|---|---|---|
+| control: tilak -> OWN svc `10.43.254.95` | 0 | 200 | control OK |
+| test: tilak -> aipets svc `10.43.86.203` | **7** | 000 | **BLOCKED** |
+| test: tilak -> aipets **pod IP** `10.42.0.4:8080` and `:80` | **7** | 000 | **BLOCKED** |
+| control: aipets -> OWN svc `10.43.86.203` | 0 | 200 | control OK |
+| test: aipets -> tilak svc `10.43.254.95` | **7** | 000 | **BLOCKED** |
+
+Both directions, Service IPs AND direct pod IPs, each side with a passing own-service
+control. **That is the strongest isolation evidence this project has ever collected** — the
+2026-08-05 series never tested the reverse direction and never bypassed the Service layer.
+It is also the last one obtainable until another tenant exists.
+
+**⚠ `nexus-ops/probe-isolation.sh` IS STALE AND CURRENTLY REPORTS GREEN OVER NOTHING. DO
+NOT TRUST ITS VERDICT — FIX IT BEFORE THE NEXT TENANT LANDS.** Run on 2026-08-07 it printed
+`ISOLATION IS ENFORCED — 2/2 cross-tenant calls blocked (rc=7)` and exited 0. It was lying,
+in three separate ways:
+  - its tenant roster is **hardcoded to the old eight**, so it tested `ssmrv 10.43.8.103`
+    and `demo2 10.43.65.54` — **both deleted namespaces whose Service IPs now route to
+    nothing.**
+  - those calls returned **`rc=28` (CURLE_OPERATION_TIMEDOUT)**, not `rc=7`. Its own detail
+    lines said `rc=28` while its verdict line claimed `rc=7`. **The verdict quotes an exit
+    code it did not observe.**
+  - it never tested `aipets`, the one real target that existed while it ran.
+**`rc=7` vs `rc=28` IS THE DISCRIMINATOR, and it is now measured rather than assumed:** a
+live-but-denied destination gives **`rc=7`** (no route to host — the policy DROPs and the
+kernel answers immediately), a **dead IP gives `rc=28`** (nothing answers, curl waits out
+its timeout). Both print `code=000` under `-o /dev/null`, so **code alone cannot tell a
+blocked tenant from a tenant that does not exist.** A probe that accepts `rc=28` as
+"blocked" will report perfect isolation against an empty cluster forever. That is hard
+rule #2 living inside the one script written to enforce hard rule #2.
+Fixing it is a separate, deliberately-not-bundled change: derive the roster from the live
+cluster, treat `rc=28` as INCONCLUSIVE rather than blocked, and refuse to return "enforced"
+when zero real targets were reachable.
+
+**THE 2026-08-05 EVIDENCE SERIES — still the reference for boot-to-boot behaviour, and it
+was collected at EIGHT-TENANT SCALE.** One good boot is what the failure looks like half
+the time, so the series is the proof:
 
 | boot | started | probe | network fix active? | verdict |
 |---|---|---|---|---|
@@ -40,11 +77,22 @@ same claim. Same post-hoc trap the dual-stack hypothesis already fell into below
     `.100`/`.131` boot-to-boot flip) had a proven cause and the fix WORKS and HOLDS across
     reboots. Reproduced on two boots: `Network File: n/a`, `State: routable (unmanaged)`,
     ONE IPv4 `192.168.31.100`, ONE default route `proto static`.
-  - **ESTABLISHED:** isolation is enforced now and has been across three boots.
+  - **ESTABLISHED:** isolation was enforced across three boots on 2026-08-05 at
+    **eight-tenant scale**, and again on 2026-08-07 **bidirectionally** against a real
+    second tenant. Both are point-in-time measurements on boots that are now in the past.
   - **NOT ESTABLISHED:** why it was inert on 2026-08-04, and therefore whether it can
-    recur. Nothing has been shown to cause the orphaned-chain state. **Keep probing every
-    boot.** The "yes, proven" column in the Isolation phase table records OBJECTS plus a
-    point-in-time measurement — it is never a statement about the current boot.
+    recur. Nothing has been shown to cause the orphaned-chain state.
+  - **NOT KNOWABLE TODAY — this is new as of the teardown, and it is the most important
+    line in this block.** With one tenant there is no cross-tenant path to test, so the
+    per-boot probe that is the ONLY signal able to see this failure **cannot be run**.
+    Enforcement could regress on the next boot and nothing on this platform would notice.
+    **Treat the isolation status as UNKNOWN, not as inherited from 2026-08-07.** The "yes,
+    proven" column in the Isolation phase table records OBJECTS plus a point-in-time
+    measurement — it was never a statement about the current boot, and now it cannot be.
+  - **THEREFORE — the first thing to do when a second tenant is created, before anything
+    else: fix `probe-isolation.sh` (see above) and run it.** The gap between "a tenant
+    exists again" and "isolation is confirmed" is the window in which this failure is
+    invisible, and closing it is not optional.
 
 **THE WORKING-STATE iptables CAPTURE NOW EXISTS — this was the single most valuable missing
 artefact and it is collected.** Taken 04:03:05Z on boot -2 while isolation was enforced.
@@ -351,18 +399,27 @@ tenants drop for ~30-45s (k3s startup + the measured 7.16s cold start).
 
 **TWO SCRIPTS EXIST FOR THIS — do not hand-roll the commands again (added 2026-08-05):**
   - **`nexus-ops/probe-isolation.sh`** — no sudo. Waits for the API, checks the post-boot
-    network state, confirms all 8 tenants serve 200 through Traefik, then runs the
-    settled-pod probe WITH its mandatory control. Exit `0` enforced / `2` inconclusive
-    (control failed — tests unreadable) / `3` not enforced. **Run it after every boot.**
-    It is the only signal that can see this failure.
+    network state, confirms tenants serve 200 through Traefik, then runs the settled-pod
+    probe WITH its mandatory control. Exit `0` enforced / `2` inconclusive (control failed
+    — tests unreadable) / `3` not enforced.
+    **⚠ BROKEN AS OF 2026-08-07 — its roster is hardcoded to the old eight tenants, so it
+    now probes deleted Service IPs, scores the resulting `rc=28` timeouts as "blocked", and
+    exits 0 claiming an `rc=7` it never saw.** Full write-up at the top of this file. **Do
+    not run it for a verdict until it is fixed** — it currently cannot return anything but
+    a false green.
   - **`nexus-ops/capture-netpol-state.sh`** — needs sudo. Dumps `iptables-save -c` raw AND
     `[pkts:bytes]`-stripped (strip before diffing or the diff is pure noise), lists the
     ipsets, and prints the six discriminating counters against their 2026-08-04 values,
-    ending in `PRESENT` / `ORPHANED` / `MIXED`.
-**Honest limit on the probe: it has only ever been seen reporting ENFORCED correctly.** The
-one time it reported NOT ENFORCED, that was its own bug (trap 3 under the probe recipe).
-**Treat its first genuine failure with suspicion and confirm by hand** — same discipline as
-the bogus-password control: a check not yet seen failing correctly is not yet trusted.
+    ending in `PRESENT` / `ORPHANED` / `MIXED`. **This one is unaffected by the teardown**
+    — it reads the ruleset, not a tenant roster, so it still works at one tenant and is
+    currently the only mechanical check of the dispatch layer that can still be run.
+**Honest limit on the probe, now upgraded from a caution to a finding.** This entry used to
+say "it has only ever been seen reporting ENFORCED correctly — treat its first genuine
+failure with suspicion". That caution was aimed at the wrong direction. **The failure it
+actually produced was a false GREEN, not a false red**, and it went undetected because the
+verdict line matched what the reader already expected. Same lesson as trap 3 under the
+probe recipe, inverted: a check that cannot fail proves nothing, and this one had quietly
+become unable to fail.
 
 Older diagnostic artefacts were kept out of git (scratchpad, 536 and 538 lines); the
 2026-08-05 set is in `/home/orcab/isolation-probe-20260805/` (NOT `/tmp`, which is tmpfs
@@ -372,122 +429,52 @@ greps: `-c 'KUBE-POD-FW'` (expect 0 while broken), `-cE '^\[.*\] -A KUBE-ROUTER-
 (expect 0), `-cE '\-j KUBE-NWPLCY'` (expect 0). When comparing two dumps, STRIP the
 `[pkts:bytes]` prefix first or the diff is pure noise.
 
-## ⚠ THE SEVEN ARE ARMED. `testing` + `tilak` ROLLED. **FIVE ON HOLD** (2026-08-05)
-> **UPDATED after tilak, 13:57. Three things changed and one of them is a correction to
-> the entry below — read this before the original text.**
->   1. **THE MECHANISM IS NOW CONFIRMED, not inferred.** `kubectl get endpoints -w` caught
->      the endpoint list carrying the NEW pods at **`:80`** — `10.42.0.221:80`,
->      `10.42.0.222:80` — while those pods listen on **8080 only**, flipping to
->      `:8080` the instant the Service was patched. The endpoints controller renders every
->      Ready pod at the SERVICE's `targetPort`, and one Service has one `targetPort` while
->      the selector matches both ReplicaSets. Capture:
->      `nexus-ops/rollout-evidence-20260805/tilak-endpoints.txt`.
->   2. **THE METRIC BELOW IS THE WRONG ONE. Quote the outage DURATION, not the failure
->      rate.** tilak measured 22/3076 = **0.71%** against testing's 2.48%, which looks like
->      a 3.5x improvement and is NOT one — tilak's probe ran ~3x longer and diluted the
->      rate. The windows are **tilak ~5.6s (13:57:44.25-49.87)** and **testing ~7.1s**.
->      Same order. A rate is a function of how long you watched.
->   3. **`tilak` is OFF HOLD — it is rolled, hardened and healthy** (2/2 on 8080, uid
->      10101, serving all 565,179 bytes, `site_html` md5 unchanged). **FIVE remain on
->      HOLD: chaitanya, demo2, jb, rahul, helpinghearts.**
->
-> **STILL OPEN — failures do NOT track the endpoint list one-for-one.** 13:57:38.4-44.2
-> was one good pod plus one dead port (expect ~50% failure, observed ~0%); from 13:57:44.25
-> it was ~100% while a good old pod was still listed. The 13:57:43.98 event has
-> byte-identical `ENDPOINTS` content, so something changed that this view does not render —
-> most plausibly `.196` marked terminating in the EndpointSlice, which Traefik would honour
-> by dropping. **HYPOTHESIS, NOT A FINDING.** Next missing artefact:
-> `kubectl get endpointslices -n tenant-<t> -w -o yaml`.
->
-> **Also first-observed: the flock fired for real.** The manual run landed while the
-> auto-spawned rollout held it and was refused by pid, start time and lock path. Until now
-> that path had only ever been exercised by a test.
-**A REBOOT LOADED THE NEW PROVISIONER. Nobody decided this.** The node rebooted at
-11:15:07 (the usual power-key reboot) and `nexus-backend` came up at 11:17:22 loading
-`k8s_provisioner.py` from disk — which by then held BOTH the hardened spec (`d9516a3`) and
-the detached-rollout change (`2573246`). **Every "the backend has deliberately not been
-restarted" claim elsewhere in this file is STALE.** Verified: unit `ExecMainStartTimestamp`
-11:17:22, `NRestarts=0`, boot 11:15:07, and the provisioner's content unchanged since 11:07.
+## STOPPED HERE (updated 2026-08-07)
+**CURRENT STATE IN ONE LINE: the platform is SINGLE-TENANT (`tilak` only), everything built
+through Phase 6 is intact and codified, and the one capability that can no longer be
+verified is cross-tenant isolation — because there is nothing to isolate `tilak` from.**
 
-**So a UI redeploy of any remaining tenant NOW hardens it and fires the detached Service
-patch, unsupervised.** That is the staged decision the handoff doc reserved for a
-maintenance window, and a reboot made it instead.
+**What changed on 2026-08-07, so the next session starts from facts and not from the
+8-tenant world this file described for three days:**
+  - Seven tenants were torn down 2026-08-05 (commit 6d8e2d5); `aipets` was created and torn
+    down 2026-08-07. **Only `tilak` remains.**
+  - The drift detector is **CLEAN on both signals**, and all four registries agree on
+    `['tilak']` — live namespaces, Django rows, Terraform state, cost allowlist. Nothing is
+    stranded, nothing is phantom, `terraform plan` exits 0.
+  - **`nexus-ops/probe-isolation.sh` is BROKEN** and returns a false green. Top of file.
+  - No code was changed by the teardown. Every mechanism below — hardening, the detached
+    Service patch, backups, drift detection, CI gates — is exactly as it was; there are
+    simply fewer tenants exercising it.
 
-**`testing` was rolled deliberately on 2026-08-05 12:13 as a watched rehearsal, with a
-~5.6Hz probe running. It succeeded, and it DISPROVED the design's central claim.**
-
-**"NO WINDOW AT ALL" IS DISPROVEN — MEASURED, NOT ARGUED.** 1087 samples, **27 failures
-(2.48%)**, and they are NOT the sub-second blips of the 2026-08-04 ssmrv hardening (0.42%):
-
-    12:13:37.41-37.77   502 x2         old pod killed — the known preStop gap
-    12:13:43.13-50.23   502 x24 SOLID  <- ~7 SECONDS CONTINUOUSLY DOWN
-
-The sustained window **ends at the Service patch**, so the outage was BEFORE it, not after:
-traffic was going to `:80` on pods that only listen on `:8080`.
-
-**STRUCTURAL CAUSE, verified rather than assumed: one Service, one `targetPort`, two
-ReplicaSets.** `<t>-svc`'s selector is `app: <t>-app`, and BOTH the old and new
-ReplicaSets' pod templates carry that label — confirmed by reading both templates. So
-mid-roll the endpoint list holds old pods (`:80`) and new pods (`:8080`) at the same time
-while the Service has exactly ONE `targetPort`. **Whichever value it holds, the other set
-is a broken endpoint.** A port change on a rolling Deployment behind one Service is not
-atomic, and no amount of ordering fixes that.
-
-**THIS MECHANISM IS A REAL IMPROVEMENT AND IS NOT A ZERO-OUTAGE FIX. Hold both.** It
-removes the ORIGINAL bug — patching the Service at t+10ms, which took a tenant down for the
-whole rollout — and the deferred patch is strictly better than that. It does NOT remove the
-window inherent to the port move itself. **Do not describe this as closed, solved, or
-zero-downtime.**
-
-**HONEST LIMIT — the mechanism is WELL-SUPPORTED, not PROVEN.** The endpoint list was not
-instrumented during the window, and the clean stretch 12:13:38-42.9 is NOT explained by the
-simple form of the story (~50% failures would be expected from 12:13:37, when the first new
-pod went Ready). Something about endpoint propagation is unaccounted for. **If this is run
-again, capture `kubectl get endpoints -w` throughout** — that is the missing artefact.
-
-**UNTESTED HYPOTHESIS, logged so it is not mistaken for a plan: a NAMED `targetPort`.**
-`targetPort: http` resolves per-pod against each pod's own port name, so old and new pods
-could each map correctly during one roll. **It may not apply retroactively to the other
-six**: their currently-running old-generation pods declare `containerPort: 80` with **no
-name**, so there is nothing for a named port to resolve against until they have already
-been rolled once — i.e. after they have already paid the window this would have avoided.
-Nobody has tested any of this.
-
-**THE REMAINING FIVE ARE ON HOLD — do NOT roll this mechanism to them as a closed fix.**
-(Written when six were held; `tilak` was rolled 2026-08-05 13:57 and is off the list.)
-chaitanya, demo2, jb, rahul, helpinghearts are still `nginx:alpine` / port 80 /
-targetPort 80 and internally consistent. Each will cost ~5.6-7.1s whenever it is redeployed,
-**including by a tenant editing their own site HTML, unsupervised.** That is now a measured
-number rather than a risk estimate. Settle the named-targetPort question, or accept the
-window deliberately per tenant in a window — but do not let it happen by accident.
-
-**What DID work, and is worth keeping:** the request returned **201 in 281ms** (no worker
-held for the rollout), the guard passed correctly against a real live Deployment, and the
-four-condition rollout check earned its keep on the FIRST real run — one poll read
-`total=3 ready=3 updated=1`, where a naive `ready_replicas == replicas` is **true** and
-would have patched the Service with two old `:80` pods still serving. Only
-`updated < desired` caught it. Runtime hardening confirmed in-pod: `uid=10101`,
-`Seccomp: 2`, `/etc/probe` read-only. 8/8 tenants 200 after, `site_html` md5 unchanged.
-
-## STOPPED HERE (2026-08-03)
 **Phase 1 is CLOSED. Phase 6 is CLOSED — both halves, as of 2026-08-05. See the warning
-above for what "closed" does and does not mean here.**
-- **Isolation:** all EIGHT tenants (ssmrv, demo2, tilak, chaitanya, testing, jb, rahul,
-  helpinghearts) carry a NetworkPolicy AND a ResourceQuota, all probe-verified on both
-  sides — reachable through Traefik (200) and denied cross-tenant. Details: "Isolation
-  phase" below. **Enforcement was absent on 2026-08-04 and has passed on three consecutive
-  boots since, including a deliberate reboot.** The objects were correct throughout; what
-  came and went is the iptables dispatch layer. The mechanism of the 2026-08-04 failure
-  remains unexplained — probe every boot.
-  **This IS now self-maintaining, as of 2026-08-03 (commit 1cd1070).** The Django
+above for what "closed" does and does not mean here, and read the isolation bullet before
+treating it as a live guarantee.**
+- **Isolation — CLOSED ON EVIDENCE THAT IS NOW HISTORICAL, and NOT currently re-verifiable.
+  Keep these three claims separate:**
+    1. **PROVEN 2026-08-05 at eight-tenant scale:** all EIGHT tenants carried a
+       NetworkPolicy AND a ResourceQuota, probe-verified both sides — reachable through
+       Traefik (200) and denied cross-tenant — across **three consecutive boots including a
+       deliberate reboot.** That series is what met Phase 6's acceptance criterion.
+    2. **PROVEN 2026-08-07 bidirectionally**, against the short-lived `aipets` tenant, on
+       Service IPs *and* direct pod IPs, with a passing own-service control on each side.
+       Strongest evidence yet collected. Table at the top of this file.
+    3. **NOT VERIFIABLE TODAY.** With one tenant there is no cross-tenant path, so the
+       probe has no target. `tilak`'s NetworkPolicy object exists and its spec is correct,
+       but **object correctness has never been the question here** — on 2026-08-04 every
+       policy in this cluster was spec-correct and completely inert. **Isolation status is
+       UNKNOWN as of today and must not be reported as inherited from (1) or (2).**
+  The mechanism of the 2026-08-04 failure remains unexplained. The working-state iptables
+  capture exists to diff against, and `capture-netpol-state.sh` still runs at one tenant —
+  that is the only mechanical check left.
+  **CREATION is self-maintaining, as of 2026-08-03 (commit 1cd1070).** The Django
   provisioning path emits both controls itself, so a tenant created through the UI arrives
-  isolated instead of waiting for a human to edit terraform.tfvars. `helpinghearts` is the
-  live proof — it came up with both controls and was denied cross-tenant on a settled-pod
-  probe. The old warning that "this number is correct as of 2026-08-02 and NOT
-  self-maintaining" no longer applies to CREATION.
-  **It does still apply to DELETION.** `umbrella` was deleted through the UI on 2026-08-03
-  and left two phantom resources in Terraform state — the delete flow knows nothing about
-  Terraform. See "Live tenants" below.
+  isolated instead of waiting for a human to edit terraform.tfvars. Proven twice
+  unattended: `helpinghearts` (2026-08-03) and `aipets` (2026-08-07), both of which came up
+  with both controls with nobody editing anything.
+  **It does still NOT apply to DELETION.** `umbrella` was deleted through the UI on
+  2026-08-03 and left two phantom resources in Terraform state — the delete flow knows
+  nothing about Terraform. `aipets` tore down cleanly only because it was never codified.
+  **`tilak` IS codified, so a UI delete of it would strand phantoms.** See "Live tenants".
 - **CI security gates:** proven with a real red→green cycle, not asserted. Run 4 (main,
   clean) 30 passed / 0 failed → **success**. Run 5 (PR #1, privileged container) 27 passed
   / 3 failed → **failure** at Security Scan, with Plan and Apply skipped. Validate passed
@@ -496,7 +483,8 @@ above for what "closed" does and does not mean here.**
 - **GitOps apply path is intentionally OFF.** `plan`/`apply` stay gated behind repo
   variable `GITOPS_CLUSTER_ACCESS`, which is a deliberate manual switch, not an oversight.
   Three real prerequisites are missing (local tfstate → a runner starts empty and would
-  try to CREATE the eight live tenants; k3s API is 127.0.0.1:6443 → unreachable from a
+  try to CREATE every live tenant (one today, `tilak`); k3s API is 127.0.0.1:6443 →
+  unreachable from a
   hosted runner; no `secrets.KUBECONFIG`), plus the `production` environment has no
   required reviewer. **Do not enable it by flipping the flag alone.** Until those land,
   every apply is run by a human from the node — that is the honest delivery model.
@@ -507,27 +495,21 @@ Still open, low priority — known and accepted, none of them block Phase 2:
   upgrade that relabels Traefik would 502 EVERY tenant, silently — the policy stays valid
   and the pods stay healthy, only the match stops matching. Re-run the reachability probe
   after any Traefik chart upgrade; a more stable selector is worth doing.
-- **Dual-path risk on ssmrv.** Redeploying ssmrv through the Django/platform UI re-wedges
-  it — the provisioner IN THE RUNNING PROCESS still emits an nginx:alpine container that
-  cannot run under the Terraform pod securityContext (**runAsUser 10101 since 2026-08-04**,
-  was 101) and CrashLoopBackOffs.
-  **ssmrv must be redeployed via Terraform only** until the convergence phase. Same trap
-  applies to any tenant later imported into `var.tenants`.
-  **Two things changed the SHAPE of this trap without removing it, so read it carefully:**
-  Terraform's container was renamed to `ssmrv-app` (commit a329373) so the names now MATCH
-  — a patch therefore REPLACES the container in place instead of ADDING a second one. That
-  removes the two-containers-fighting-for-8080 failure and leaves a simpler one: the
-  replacement container is a weaker, wrong-port image.
-  **CORRECTED 2026-08-05 — this bullet said the hardened provisioner was "committed but NOT
-  LOADED — the backend has deliberately not been restarted". THAT IS NO LONGER TRUE and the
-  correction inverts the trap.** The 11:15:07 reboot restarted the backend at 11:17:22 with
-  the hardened provisioner loaded, so the RUNNING process now emits nginx-unprivileged at
-  uid 10101 on port 8080 — which MATCHES Terraform's ssmrv rather than fighting it. The
-  "weaker, wrong-port image" danger is therefore gone, and the "danger is from the OLD code
-  still in memory" sentence is dead. **Not tested: nobody has redeployed ssmrv through the
-  Django path since, so this is read off the loaded code, not observed.** The dual-path
-  problem itself is untouched — a Django patch still writes to a Terraform-owned object and
-  can still drift state. See the ARMED block at the top of this file.
+- **Dual-path risk — MOOT FOR ssmrv (deleted 2026-08-05), STILL LIVE AS A CLASS.** The
+  concrete instance is gone: `var.tenants` is now EMPTY, so no tenant currently has a
+  Terraform-owned *workload* for the Django provisioner to fight over. `tilak` is
+  isolation-only — Terraform owns its NetworkPolicy and ResourceQuota, not its Deployment —
+  so a UI redeploy of tilak touches nothing Terraform claims.
+  **The trap returns the instant a tenant is added to `var.tenants`, and the shape is worth
+  keeping:** Terraform's container was renamed to `<t>-app` (commit a329373) so the names
+  MATCH, meaning a Django patch REPLACES the container in place rather than adding a second
+  one — that removed the two-containers-fighting-for-8080 failure. And since the 2026-08-05
+  reboot loaded the hardened provisioner, the running Django path emits nginx-unprivileged
+  at uid 10101 on port 8080, which MATCHES what Terraform would declare rather than fighting
+  it. **Never tested — read off the loaded code, not observed**, and nothing has exercised
+  it since ssmrv was torn down.
+  **The underlying dual-path problem is untouched:** a Django patch still writes to a
+  Terraform-owned object and can still drift state.
 - **Surge `ok:false` branch unexercised.** The "Job created, zero pods admitted" path in
   backend/infra/views.py is written but never triggered — forcing it needs a namespace
   filled to its 15-pod ceiling first.
@@ -579,13 +561,17 @@ BUILT.** The phase split cleanly in two and the halves ended in different places
 - **Scale-to-zero mechanism: DELIBERATELY PAUSED, not deferred by neglect.** Steps 1-3
   below were completed and NOTHING was installed — no KEDA, no controller, no in-path
   component. Two reasons, both evidence-backed:
-    1. **The economics are net-negative at this scale.** All eight tenants together draw
-       ~2.6 millicores and ~90 MiB at idle (measured, see the cost dashboard). There is
-       essentially nothing to reclaim. The whole node costs Rs 733-769/month; scaling
-       idle tenants to zero would save a fraction of an already-negligible number while
-       adding a component to operate, monitor and debug. **Honest scoping note: no formal
-       savings calculation was performed.** The decision rests on the magnitude being
-       obviously too small to justify the complexity, not on a computed break-even.
+    1. **The economics are net-negative at this scale.** All EIGHT tenants together drew
+       ~2.6 millicores and ~90 MiB at idle (measured 2026-08-03, when there were eight).
+       There is essentially nothing to reclaim. The whole node costs Rs 733-769/month —
+       **and that figure is tenant-independent, so it did not fall when seven tenants were
+       torn down.** Scaling idle tenants to zero would save a fraction of an
+       already-negligible number while adding a component to operate, monitor and debug.
+       **Honest scoping note: no formal savings calculation was performed.** The decision
+       rests on the magnitude being obviously too small to justify the complexity, not on a
+       computed break-even.
+       **At ONE tenant this reasoning is stronger, not weaker** — there is now strictly less
+       to reclaim, so scale-to-zero stays paused without needing to be re-argued.
     2. **The per-tenant 503 blind spot** (the DECISIVE FINDING below) means a
        metrics-polling controller cannot see a request arrive for a sleeping tenant. Any
        viable mechanism must be in-path, which is a materially bigger change than the
@@ -647,16 +633,53 @@ file (`backend/infra/aws_prices.json`). **No new components** — nothing instal
 pod, no exporter, no scrape config. The backend runs on the host so it reaches Prometheus
 directly; the view is one more entry in the existing `infra/views.py` pattern.
 
-**The headline is a RANGE, never a single number: $51.75 - $259.86/month** for the same
-eight tenants — a 5.0x spread driven entirely by one modelling choice, not by measurement
-error. Three models, all rendered side by side:
+**THERE ARE THREE DIFFERENT NUMBERS ON THIS PAGE AND CONFUSING THEM IS THE EASIEST
+MISTAKE IN THIS FILE. They answer three different questions:**
+
+**(1) WHAT NEXUS ACTUALLY COSTS TO RUN — Rs 733-769/month = $7.68-$8.06/month.**
+CURRENT, and read the caveat: **this figure is TENANT-INDEPENDENT.** It is the node's own
+cost — hardware amortisation plus electricity — and it was Rs 733-769 at eight tenants
+exactly as it is at one. **Going from 8 tenants to 1 did NOT reduce it.** Do not present it
+as a per-tenant or a post-teardown saving.
+  hardware: Rs 15,000 / 24 months = Rs 625/mo (declared — repurposed Dell Latitude 3490)
+  electricity: 25 W x 24 h x 30 d = 18 kWh/mo x Rs 6-8 = Rs 108-144/mo (**25 W is an
+  ASSUMPTION, not a measurement** — see H5)
+  internet: Rs 0 incremental (existing connection)
+  FX: 95.39 INR/USD, ECB reference 2026-07-31.
+
+**(2) AWS-EQUIVALENT AT TODAY'S SCALE — $37.44 - $141.10/month. CURRENT, 1 tenant
+(`tilak`).** Live from `/api/infra/cost`, measured 2026-08-07. Spread **3.8x**, Rs 3,571 -
+Rs 13,460.
+| model | shape | priced from | total/mo |
+|-------|-------|-------------|----------|
+| A | 1 x t4g.nano, no Kubernetes | measured actual | **$37.44** |
+| B-arm | Fargate at declared requests | **reservation** | $119.00 |
+| B-x86 | Fargate at declared requests | **reservation** | $127.33 |
+| C | 1 x t4g.large + EKS | measured actual | **$141.10** |
+Shared lines: RDS $17.95, ALB $17.45, EKS $73.00 (its own line, never folded into compute).
+**Note what does NOT shrink with tenant count:** the $35.40 of shared lines and the $73.00
+EKS fee are fixed, which is why one tenant is not one-eighth the cost of eight. Model A
+compute fell $2.04 against a $35.40 shared floor.
+
+**(3) AWS-EQUIVALENT AT PILOT SCALE — $51.75 - $259.86/month. PROVEN HISTORICAL, 8 tenants,
+2026-08-03. NOT current.** Kept because it is the figure the pilot was costed and pitched
+on, and because an 8-tenant platform is what this hardware was shown to carry. A 5.0x
+spread on the same modelling choice.
 | model | shape | priced from | total/mo |
 |-------|-------|-------------|----------|
 | A | 8 x t4g.nano, no Kubernetes | measured actual | $51.75 |
 | C | 1 x t4g.large + EKS | measured actual | $141.10 |
 | B-arm | Fargate at declared requests | **reservation** | $193.22 |
 | B-x86 | Fargate at declared requests | **reservation** | $259.86 |
-Shared lines: RDS $17.95, ALB $17.45, EKS $73.00 (its own line, never folded into compute).
+**Do not quote (3) as what the platform costs today, and do not quote (2) as what the pilot
+proved.** Model C is $141.10 in both because it is a single consolidated instance sized by
+memory, and 1 tenant vs 8 does not change the instance — which is itself the clearest
+illustration of why the spread exists at all.
+
+**STALE STRING, not yet fixed:** the live endpoint's `headline.driver` text still reads
+"Same eight tenants, same month, 3.8x apart" while computing a 1-tenant figure. The
+*numbers* are correct and live; the sentence is hardcoded. One-line fix in
+`backend/infra/views.py`, not done here because this was a docs change.
 
 **Prices are a COMMITTED SNAPSHOT, not a runtime fetch** — a runtime fetch breaks when this
 node's internet does and silently serves stale numbers if AWS reshapes a URL. Every entry
@@ -678,10 +701,15 @@ prose somewhere. The ones with teeth:
   hardcoded at 507x and must not be.** It is live and unstable — 305-323x observed within
   one hour — because idle CPU is ~2.6 millicores and the denominator is noise. Memory holds
   at 11.4x. Quoting the CPU figure alone implies headroom memory will not support.
-- **H3** — at HPA max the 8 tenants declare 4.0 cores against a 4.0-core node = **100%**.
+- **H3** — at HPA max, EIGHT tenants declared 4.0 cores against a 4.0-core node = **100%**.
   The projection panel REFUSES to project NEXUS past 8 tenants rather than quoting a number
-  this hardware cannot deliver. Still exactly 8 tenants and still exactly 100% as of
-  2026-08-03 — see the historical note on the momentary 9-tenant window under Known issues.
+  this hardware cannot deliver.
+  **As of 2026-08-07 there is ONE tenant, so the declared ceiling is 0.5 vCPU = 12.5% —
+  there is now real headroom.** Do not read that as the capacity problem being solved: **the
+  ceiling is unchanged at 8 tenants**, it is simply no longer being approached. The
+  admission gap below is likewise unchanged — nothing in the provisioning path consults H3,
+  so the 9th UI-created tenant will still oversubscribe the node silently. The teardown
+  bought distance from that wall; it did not move it.
 - **H4** — both free-tier cases side by side: legacy 12-month (accounts before 2025-07-15)
   and credit-based $100+$100 over 6 months (accounts after). Silently picking the flattering
   one is exactly the failure this file exists to prevent.
@@ -699,6 +727,14 @@ prose somewhere. The ones with teeth:
   namespaces; a prefix match would fold two dead tenants into every aggregate and inflate
   the bill by 25%. Adding a real tenant is a one-line edit to `REAL_TENANTS` in views.py —
   **this is the same manual step as the isolation gap, and just as easy to forget.**
+  **`REAL_TENANTS = ['tilak']` as of 2026-08-07**, and the teardown made this checkpoint
+  matter far more than it did at eight tenants: **eight torn-down namespaces now have
+  Prometheus series outliving them**, so a prefix match today would fold NINE dead tenants
+  into every aggregate and overstate the bill by roughly 9x rather than 25%. The allowlist
+  is now the only thing standing between this dashboard and a wildly wrong number.
+  **PROVEN to work unattended:** when `aipets` went live on 2026-08-07 the drift detector
+  flagged `missing_from_cost_allowlist: ['aipets']` — the manual step being forgotten is
+  exactly what Signal 1 was built to catch, and it caught it.
 
 Egress is deliberately absent from every total; per-tenant byte counts inherit every defect
 of the request counters (peak 10 requests per tenant per WEEK, all probes; series destroyed
@@ -823,10 +859,26 @@ dashboard, **not a pager** (this box has no mail transport or push channel). And
 `SuccessExitStatus` is deliberately unset, outstanding drift alerts EVERY HOUR until
 someone reconciles it — intended pressure, but it will nag.
 
-NEXT: Phase 5 (file/media storage) or Phase 7 (front-end polish), now that Phase 6 is
-closed. Scale-to-zero stays paused until tenant workloads justify it — see the Phase 3
-note above. The drift detector's auto-reconcile half stays unbuilt until the detector has
-produced real drift-frequency data.
+**NEXT — and the first item is new, small, and gates the value of everything else here.**
+  0. **FIX `nexus-ops/probe-isolation.sh`.** It currently returns a false green (top of
+     file). It cannot be *usefully* run until a second tenant exists, but it should be
+     fixed BEFORE that — otherwise the first thing a new tenant meets is a probe that
+     reports enforced no matter what. Derive the roster from the live cluster, require
+     `rc=7`, treat `rc=28` as INCONCLUSIVE, and refuse to report "enforced" when zero real
+     targets were tested. Small, self-contained, and the single highest-leverage fix
+     outstanding.
+  1. Phase 5 (file/media storage) or Phase 7 (front-end polish), now that Phase 6 is
+     closed. **Note the teardown makes Phase 5 cheaper to attempt safely** — one tenant
+     means one writable volume to reason about, and the "tenant workloads have NO
+     PersistentVolumes" assumption under Known gotchas dies the moment it lands.
+  2. Scale-to-zero stays paused until tenant workloads justify it — see the Phase 3 note
+     above; at one tenant the case for it is weaker still.
+  3. The drift detector's auto-reconcile half stays unbuilt until the detector has produced
+     real drift-frequency data. **It has now produced its first genuine unattended
+     detection**: on 2026-08-07 it correctly flagged `aipets` as `untracked_by_terraform`
+     and `missing_from_cost_allowlist` while it was live, and returned to CLEAN on both
+     signals after teardown. That is one real data point, not a frequency — the auto-import
+     half stays unbuilt.
 **Small open item, its own task, NOT part of any phase: node-identity IPv6 cleanup.** The
 node still carries a rotating IPv6 InternalIP and kubelet still starts dual-stack, so
 `NodeIPs changed` still fires ~2x per boot instead of 0. **Do NOT fix it by pinning
@@ -847,9 +899,20 @@ hardware"). Single-node Ubuntu server running k3s. It provisions genuinely isola
 tenants — each gets a Postgres schema, a k8s namespace, Deployment, Service, and
 HorizontalPodAutoscaler — reachable at {tenant}.orcanexus.online.
 
+**It is multi-tenant BY DESIGN and single-tenant BY CURRENT POPULATION (2026-08-07, one
+tenant: `tilak`).** The distinction matters when describing this project to anyone: the
+platform demonstrably CARRIED eight isolated tenants — that is measured, documented and
+was the basis of the cost model and the Phase 6 closure — and it currently RUNS one. Say
+"proven at eight, running one", not "an eight-tenant platform" and not "a single-tenant
+demo". Both of those are misrepresentations in opposite directions.
+
 Final-year BCA project AND a real product being pitched to colleges. Founding principle:
 **every capability must be backed by real infrastructure. No simulated or faked demos.
 If something is synthetic, it is labelled as such in the UI.**
+**Corollary that the 2026-08-07 teardown made concrete: a capability that can no longer be
+VERIFIED must be reported as unverified, even when it was genuinely proven earlier.** That
+is why the isolation block at the top of this file says UNKNOWN rather than inheriting the
+2026-08-05 result. Inherited green is the same failure as faked green.
 
 ## Architecture
 - **Frontend:** Next.js 14 (production build), ~/nexus/nexus-frontend. systemd unit
@@ -903,33 +966,52 @@ If something is synthetic, it is labelled as such in the UI.**
         | grep -o 'podMonitor/monitoring/traefik[^}]*health":"[a-z]*'   # want health up
 
 ## Live tenants (DO NOT TOUCH without explicit confirmation)
-tilak, chaitanya, ssmrv, demo2, testing, jb, rahul, **helpinghearts** — EIGHT live
-namespaces (2026-08-03).
-`helpinghearts` was created through the platform UI on 2026-08-03 and is live and serving
-(svc 10.43.205.48, HPA 2/10, ingress helpinghearts.nexus.local +
-helpinghearts.orcanexus.online, HTTP 200 through Traefik). **It is the first tenant to
-arrive ALREADY ISOLATED** — the Django provisioner now creates both controls itself
-(commit 1cd1070), which is what closed the structural gap below.
-**`umbrella` was DELETED 2026-08-03** through the platform UI's type-to-confirm delete
-flow. The teardown was clean on the Django side — namespace gone, tenant row gone, and the
-Postgres schema actually dropped, unlike the older demo tenants that left the five orphan
-schemas. It was NOT clean on the Terraform side: umbrella was one of the
-`isolation_only_tenants`, so its two resources became phantoms in state and
-`terraform plan` went to `2 to add` against a namespace that no longer existed. Reconciled
-the same day (block removed from terraform.tfvars, both resources `terraform state rm`'d,
-plan back to "No changes"). **Any UI delete of a Terraform-codified tenant will do this
-again** — the delete flow knows nothing about Terraform. Check `terraform plan` after one.
-`rahul` was created manually through the Django/platform path on 2026-08-02 and is live and
-serving (svc 10.43.234.6, HPA 2/10, ingress rahul.nexus.local + rahul.orcanexus.online,
-HTTP 200 through Traefik).
-`rahul` arrived with NO isolation (the structural gap below) and was isolated later the
-same day: added to `isolation_only_tenants`, planned at exactly `2 to add, 0 to change,
-0 to destroy`, applied, and verified both directions. All 8/8 tenants now carry both
-controls.
-(`bba` was listed here in error and never existed as a namespace — removed 2026-08-02.
-`testing` is real and Django-provisioned — deployment 2/2, svc, HPA max 10, ingress — but
-was undocumented until 2026-08-02; it has no isolation controls and joins the rollout list.)
+**`tilak` IS THE ONLY LIVE TENANT. ONE namespace (2026-08-07).** The platform is
+single-tenant. Verified rather than assumed — all four registries agree:
+
+    kubectl get ns | grep tenant-              -> tenant-tilak only
+    Django Tenant rows                         -> public, tilak
+    terraform state (isolation_only_tenants)   -> tilak
+    REAL_TENANTS in backend/infra/views.py     -> ['tilak']
+
 `tilak` holds the /my-site demo login and runs a live game at tilak.orcanexus.online.
+Current state: deployment 2/2, svc `10.43.254.95`, HPA 2/10, ingress tilak.nexus.local +
+tilak.orcanexus.online, HTTP 200 through Traefik serving all **565,179 bytes**. It is
+rolled and hardened — nginx-unprivileged on **8080**, uid **10101**, `Seccomp: 2`, sealed
+rootfs, no ServiceAccount token. It carries both isolation controls and is codified in
+Terraform.
+
+**SEVEN TENANTS WERE TORN DOWN 2026-08-05** (commit 6d8e2d5): ssmrv, chaitanya, demo2,
+testing, jb, rahul, helpinghearts. Their Service IPs are recorded further down for
+historical reading only — **those IPs now route to nothing, which is a live trap, not
+trivia.** See the `rc=7` vs `rc=28` discriminator at the top of this file: a probe aimed at
+a deleted tenant times out and can be misread as "blocked". That is exactly the bug
+currently sitting in `probe-isolation.sh`.
+
+**`aipets` — created and destroyed 2026-08-07, recorded because the teardown was clean and
+that is worth knowing.** A UI-created tenant ("PULSE — AI Robo Pets") lived ~8h. It arrived
+**already isolated** (`provisioned-by: django`, both controls present) — the 1cd1070 fix
+working unattended, and the second tenant ever to do so after helpinghearts. While it was
+live it provided the last genuine cross-tenant isolation verification this platform has
+(see the top of this file). Teardown verified on all four: namespace `NotFound`, Tenant row
+gone, Domain rows gone, Postgres schema dropped, **and it left no new orphan schema** — the
+7 remaining schemas are `public`, `tilak` and the 5 documented historical orphans. Drift
+detector CLEAN afterwards on both signals.
+**It never entered Terraform, and that is why its teardown was clean** — it was
+Django-only, so there was no state to orphan. Contrast `umbrella` below.
+
+**`umbrella` was DELETED 2026-08-03** through the platform UI's type-to-confirm delete
+flow. Clean on the Django side — namespace gone, tenant row gone, Postgres schema actually
+dropped, unlike the older demo tenants that left the five orphan schemas. **NOT clean on
+the Terraform side:** umbrella was one of the `isolation_only_tenants`, so its two
+resources became phantoms in state and `terraform plan` went to `2 to add` against a
+namespace that no longer existed. Reconciled the same day (block removed from
+terraform.tfvars, both resources `terraform state rm`'d, plan back to "No changes").
+**Any UI delete of a Terraform-codified tenant will do this again** — the delete flow knows
+nothing about Terraform. Check `terraform plan` after one. **This is still live risk:
+`tilak` IS Terraform-codified, so deleting it through the UI would strand two phantom
+resources exactly this way.**
+(`bba` was listed here in error and never existed as a namespace — removed 2026-08-02.)
 `stark` was deleted; do not recreate it (removed from terraform.tfvars 2026-07-26).
 
 ## Hard rules (learned the hard way — violating these has cost hours)
@@ -957,6 +1039,33 @@ was undocumented until 2026-08-02; it has no isolation controls and joins the ro
 - nginx:alpine crashes under non-root; use nginxinc/nginx-unprivileged:alpine if needed.
 - Redeploying a tenant must roll pods (site-hash annotation on pod template) or new HTML
   won't take effect.
+- **A PORT CHANGE on a rolling Deployment behind one Service is NOT ATOMIC, and costs a
+  measured ~5.6-7.1s of hard downtime. CONFIRMED 2026-08-05, kept after the teardown
+  because it applies to the NEXT tenant, not just the deleted ones.**
+  `<t>-svc`'s selector is `app: <t>-app` and BOTH the old and new ReplicaSets' pod
+  templates carry that label, so mid-roll the endpoint list holds old pods and new pods at
+  once while the Service has exactly **one** `targetPort`. **Whichever value it holds, the
+  other set is a broken endpoint.** No ordering fixes this — the deferred-Service-patch
+  design removes the *original* bug (patching at t+10ms, which took a tenant down for the
+  whole rollout) but does NOT remove this window.
+  **Mechanism CONFIRMED, not inferred:** `kubectl get endpoints -w` caught the endpoint
+  list carrying the new pods at `:80` while those pods listened on `8080` only, flipping to
+  `:8080` the instant the Service was patched. Capture:
+  `nexus-ops/rollout-evidence-20260805/tilak-endpoints.txt`.
+  **Quote the outage DURATION, never the failure rate.** tilak read 0.71% against testing's
+  2.48% and that is NOT a 3.5x improvement — tilak's probe simply ran ~3x longer and diluted
+  the rate. Windows were tilak ~5.6s and testing ~7.1s: same order. A rate is a function of
+  how long you watched.
+  **Still open:** failures do not track the endpoint list one-for-one (a stretch with one
+  good pod plus one dead port showed ~0% failure where ~50% was expected). Most plausibly
+  EndpointSlice `terminating` marking, which this view does not render — **hypothesis, not
+  a finding.** Missing artefact: `kubectl get endpointslices -n tenant-<t> -w -o yaml`.
+  **UNTESTED mitigation, logged so it is not mistaken for a plan: a NAMED `targetPort`.**
+  `targetPort: http` resolves per-pod against each pod's own port name, so old and new pods
+  could each map correctly during one roll. It cannot help a tenant retroactively — a pod
+  declaring `containerPort: 80` with no name gives it nothing to resolve against until that
+  tenant has already been rolled once, i.e. after it has already paid the window. **Settle
+  this before rolling a port change on a live tenant, or accept the window deliberately.**
 - Bracketed-paste can mangle terminal input; prefer writing files over pasting long commands.
 - **A rejected Host header returns 404 here, NOT 400 — and 404 is ambiguous.** django-tenants'
   `TenantMainMiddleware` runs first in MIDDLEWARE, catches Django's `DisallowedHost` and
@@ -1440,14 +1549,15 @@ Terraform state — reconcile when it happens.
   `127.0.0.1:5432` would close it, since the only consumer is the backend on the same
   host — but that would break the compose `backend` service if it is ever actually run
   (it is currently defined and NOT running). Not changed as part of Phase 2.
-- **Redeploying ssmrv through the Django/platform path re-wedges it.** ssmrv's workload is
-  Terraform-owned, but `k8s_provisioner.py` patches the same Deployment and adds its own
-  container (`{schema}-app`, `nginx:alpine`, port 80). That container cannot run under the
-  Terraform pod-level `securityContext` (runAsUser 101) and CrashLoopBackOffs, wedging the
-  rollout — exactly what happened 2026-07-30..08-02. Until the dual-path convergence phase,
-  **ssmrv must be redeployed via Terraform only.** Any tenant later imported into
-  `var.tenants` inherits the same trap. Recovery is `terraform plan`/`apply` — Terraform
-  reconciles the container list back to one.
+- **HISTORICAL (ssmrv deleted 2026-08-05) — redeploying a TERRAFORM-WORKLOAD-OWNED tenant
+  through the Django/platform path re-wedges it.** ssmrv's workload was Terraform-owned, but
+  `k8s_provisioner.py` patches the same Deployment and added its own container
+  (`{schema}-app`, `nginx:alpine`, port 80). That container could not run under the
+  Terraform pod-level `securityContext` (runAsUser 101) and CrashLoopBackOffed, wedging the
+  rollout — exactly what happened 2026-07-30..08-02. Recovery was `terraform plan`/`apply`.
+  **`var.tenants` is EMPTY today so nothing can hit this right now**, but any tenant later
+  added to it inherits the trap. See the dual-path bullet under STOPPED HERE for how the
+  shape has changed since.
 - **Quotas reject pods that declare no resources — check any new pod spec.** Every tenant
   namespace now has a ResourceQuota setting `requests.*`, so Kubernetes Forbids any pod
   without requests AND limits for both cpu and memory. This already bit the surge load
@@ -1463,8 +1573,10 @@ Terraform state — reconcile when it happens.
    postgres runs in k8s, so a Secret would have had no reader. See STOPPED HERE.)
 3. Scale-to-zero + cost accounting (AWS-equivalent-cost dashboard).
    Scope: **SPLIT — cost accounting DONE 2026-08-03, scale-to-zero PAUSED on purpose.**
-   Cost dashboard is live at `/cost` (commit 84eb3e5), three-model range
-   $51.75-$259.86/mo, H1-H13 honesty checkpoints rendered. Traefik metrics pipeline is
+   Cost dashboard is live at `/cost` (commit 84eb3e5), H1-H13 honesty checkpoints rendered.
+   Range is **$37.44-$141.10/mo at today's ONE tenant**; the 8-tenant pilot figure was
+   $51.75-$259.86/mo. Both are real and they are not interchangeable — see the three-number
+   breakdown under STOPPED HERE before quoting either. Traefik metrics pipeline is
    live and proven. Scale-to-zero mechanism was NOT chosen and NOTHING was installed —
    the economics are net-negative at ~2.6 millicores of total idle draw, and the
    per-tenant 503 blind spot rules out the cheap polling-controller option. Revisit when
@@ -1487,26 +1599,34 @@ Terraform state — reconcile when it happens.
    first), verify SAST/SCA/IaC scanning fail builds on findings.
    Scope: **CLOSED 2026-08-05 — both halves.** The CI/CD half was already proven to fail a
    build on a real finding (see "CI security gates" below).
-   Isolation: all eight tenants have both controls, codified in Terraform, and enforcement
-   is **probe-verified across THREE consecutive boots including one deliberate reboot**
-   (04:03Z, capture-gated). That series — not any single run — is what met the acceptance
-   criterion this entry previously set: enough boots to distinguish "fixed" from "got
-   lucky". Evidence table at the top of this file.
+   Isolation: **CLOSED ON 2026-08-05 EVIDENCE, at eight-tenant scale** — all eight tenants
+   had both controls, codified in Terraform, with enforcement **probe-verified across THREE
+   consecutive boots including one deliberate reboot** (04:03Z, capture-gated). That series
+   — not any single run — is what met the acceptance criterion this entry previously set:
+   enough boots to distinguish "fixed" from "got lucky". Evidence table at the top of this
+   file. Re-proven bidirectionally 2026-08-07 against a second tenant.
    **Closed on the criterion, NOT on an explanation. Read this before treating it as
    settled.** The mechanism of the 2026-08-04 inert-chain failure is still unknown, and
    both leading candidates (the two-manager WiFi fight; dual-stack node identity) have now
    each been observed PRESENT while isolation worked, so neither is the cause. What makes
    the closure defensible rather than optimistic is that a **working-state iptables capture
    now exists** to diff a future failure against, which is the one thing that was missing.
-   **Keep running `nexus-ops/probe-isolation.sh` after every boot.** It is still the only
-   signal that can see this failure, and closure does not change that.
+   **⚠ THE PHASE IS CLOSED BUT THE MONITORING IS NOT RUNNING.** The instruction used to be
+   "keep running `nexus-ops/probe-isolation.sh` after every boot". As of 2026-08-07 that is
+   **not possible and not meaningful**: the platform is single-tenant so the probe has no
+   cross-tenant target, and the script is additionally broken (hardcoded to the deleted
+   eight — see top of file). **The only signal that can see this failure is therefore
+   OFFLINE.** Closing the phase did not change that, and neither did the teardown reduce
+   the risk — it removed the ability to observe it. Fix the script and re-probe the moment
+   a second tenant exists.
    RISK — Traefik selector stability: the NetworkPolicy Traefik exception matches label
    `app.kubernetes.io/name=traefik`, which is Helm-assigned (chart traefik-40.1.3). A Helm
    upgrade that relabels Traefik would silently 502 every tenant carrying this policy —
    silently, because the policy stays valid and the pods stay healthy; only the match
-   stops matching. This now applies to ALL SEVEN tenants, not a subset: a relabel takes the
-   whole platform down. A more stable selector is worth doing, and the reachability probe
-   must be re-run after any Traefik chart upgrade.
+   stops matching. **At one tenant this is a smaller blast radius but the same defect** — a
+   relabel takes `tilak` down, and would take every future tenant down with it. A more
+   stable selector is worth doing, and the reachability probe must be re-run after any
+   Traefik chart upgrade.
 7. Front-end polish to production/premium tier.
 (Deferred, own phase: converge dual provisioning path onto Terraform.)
    Groundwork landed 2026-08-03: the drift detector (commit 3fcdab0) makes the divergence
@@ -1524,22 +1644,34 @@ A capability counts only if it can be proven from a terminal. After each change,
 exact command that confirms it works (kubectl get, curl, psql \dn, etc.). A phase is done when
 verified, not when it looks done.
 
-## Isolation phase — ROLLOUT COMPLETE (2026-08-02, roster updated 2026-08-03)
-> **⚠ THE "yes, proven" COLUMN BELOW DESCRIBES OBJECTS PLUS A POINT-IN-TIME MEASUREMENT.
-> It is NOT a statement about the current boot.** Every NetworkPolicy here exists and its
-> spec is correct — that part is stable. **Enforcement was ABSENT on 2026-08-04 and has
-> passed on three consecutive boots since (2026-08-05, including a deliberate reboot), but
-> the mechanism of that failure is still unexplained.** See the warning at the top of this
-> file. **Re-run `nexus-ops/probe-isolation.sh` before believing any row in this table** —
-> on this cluster the table can be entirely accurate and the behaviour still absent.
+## Isolation phase — ROLLOUT COMPLETE (2026-08-02); ROSTER NOW ONE TENANT (2026-08-07)
+> **⚠ THE "yes, proven" COLUMN DESCRIBES OBJECTS PLUS A POINT-IN-TIME MEASUREMENT. It is
+> NOT a statement about the current boot, and as of 2026-08-07 it CANNOT BE.** The
+> NetworkPolicy exists and its spec is correct — that part is stable and has never been the
+> failure mode. **Enforcement was ABSENT on 2026-08-04, passed on three consecutive boots
+> 2026-08-05, and was last proven 2026-08-07; the mechanism of the 2026-08-04 failure is
+> still unexplained.** See the warning at the top of this file.
+> **The old instruction here was "re-run `nexus-ops/probe-isolation.sh` before believing
+> any row in this table". THAT IS NO LONGER AVAILABLE:** one tenant means no cross-tenant
+> path to probe, and the script is separately broken. **So the table below is currently
+> unfalsifiable — treat it as a record of objects, and isolation behaviour as UNKNOWN.**
 
-NetworkPolicy + ResourceQuota are live on every tenant. Exact state as of 2026-08-03:
+**CURRENT ROSTER — ONE TENANT (2026-08-07):**
+
+| tenant | NetworkPolicy | ResourceQuota | codified in Terraform |
+|--------|---------------|---------------|-----------------------|
+| tilak  | yes (object verified) | yes (object verified) | yes |
+
+**HISTORICAL — the eight-tenant roster, all probe-verified 2026-08-03, ALL NOW TORN DOWN
+(2026-08-05, commit 6d8e2d5).** Kept because the rollout method and the evidence standard
+are the reusable parts, and because the 2026-08-05 three-boot series was measured against
+exactly this roster:
 
 | tenant        | NetworkPolicy | ResourceQuota | codified in Terraform |
 |---------------|---------------|---------------|-----------------------|
 | ssmrv         | yes, proven   | yes, proven   | yes                   |
 | demo2         | yes, proven   | yes, proven   | yes                   |
-| tilak         | yes, proven   | yes, proven   | yes                   |
+| tilak         | yes, proven   | yes, proven   | yes  (**still live**) |
 | chaitanya     | yes, proven   | yes, proven   | yes                   |
 | helpinghearts | yes, proven   | yes, proven   | yes (imported 08-03)  |
 | testing       | yes, proven   | yes, proven   | yes                   |
@@ -1548,6 +1680,8 @@ NetworkPolicy + ResourceQuota are live on every tenant. Exact state as of 2026-0
 
 (`umbrella` was in this table and was DELETED 2026-08-03 via the UI. Its row is gone and
 its two phantom Terraform resources were `state rm`'d — see "Live tenants" above.)
+(`aipets` never appeared in this table — it lived ~8h on 2026-08-07, arrived already
+isolated from the Django provisioner, and provided the last genuine cross-tenant proof.)
 
 **helpinghearts — the first tenant that did NOT need this rollout (2026-08-03).** Created
 through the platform UI, it arrived with both controls already in place because the Django
@@ -1687,9 +1821,18 @@ The original seven tenants were rolled using the racy form. Their denials were r
 while tilak -> its own svc returned 200 from the same pod), so the results stand — but the
 recipe that produced them did not constitute proof.
 
-Service IPs: tilak 10.43.254.95, chaitanya 10.43.87.16, helpinghearts 10.43.205.48,
-testing 10.43.209.107, jb 10.43.83.75, ssmrv 10.43.8.103, demo2 10.43.65.54,
-rahul 10.43.234.6. (umbrella was 10.43.171.206 — deleted 2026-08-03.)
+**Service IPs — LIVE: `tilak 10.43.254.95` and nothing else.**
+
+**⚠ EVERY IP BELOW IS DEAD. This list is the single most dangerous stale thing in this file
+and it is kept only so a future reader RECOGNISES these addresses rather than trusting
+them.** chaitanya 10.43.87.16, helpinghearts 10.43.205.48, testing 10.43.209.107,
+jb 10.43.83.75, ssmrv 10.43.8.103, demo2 10.43.65.54, rahul 10.43.234.6, umbrella
+10.43.171.206, aipets 10.43.86.203. All torn down; none of them route.
+**Curling any of these returns `rc=28` and `code=000`, which is trivially misread as
+"blocked".** That is precisely the bug now sitting in `probe-isolation.sh` — it still
+targets `ssmrv 10.43.8.103` and `demo2 10.43.65.54` and scores the timeouts as enforced
+isolation. **Never write an isolation test against a hardcoded IP; resolve the target from
+the live cluster, and require `rc=7`, never merely a non-200.**
 
 ## CI security gates — PROVEN 2026-08-02
 The gates block a bad change. Demonstrated as a controlled experiment, not an assertion:
@@ -1729,7 +1872,7 @@ the gate's signal was meaningless and the Apply job had never once executed.
 `plan` and `apply` are gated behind repo variable `GITOPS_CLUSTER_ACCESS`. Three real
 prerequisites are missing, all verified 2026-08-02:
 1. **State** — `backend "local"` and `*.tfstate` is gitignored, so a runner starts EMPTY
-   and `apply -auto-approve` would try to CREATE the eight live tenants. Needs a remote
+   and `apply -auto-approve` would try to CREATE every live tenant (one today). Needs a remote
    backend.
 2. **Reachability** — the k3s API server is `https://127.0.0.1:6443`. No hosted runner can
    reach it. Needs a self-hosted runner on the node.
@@ -1813,8 +1956,12 @@ Until then, every apply is run by a human from the node. That is the honest deli
        fixed for one round trip: `createTenant()` had no `logo` argument so the choice was
        never sent, there was no column to hold it, and the list view hardcoded `e: '🏢'`.
   **SCHEMA `isolated` and TLS `on`, on the same card, are STILL hardcoded strings.**
-  Both happen to be true for all 8 tenants today; neither is checked. Left alone
-  deliberately — each needs its own query.
+  They were true for all 8 tenants when written and the objects are still present on
+  `tilak`; neither is checked. Left alone deliberately — each needs its own query.
+  **The `isolated` string is worse now than it was.** It asserts a property that, since the
+  teardown, **cannot be verified at all** (one tenant, no cross-tenant path — see top of
+  file). So the card states as fact the one thing this platform currently cannot confirm.
+  Whoever takes Phase 7 should make it render UNKNOWN rather than `isolated`.
   **DESIGN DECISION worth not re-litigating: the pod count reads `/api/infra/metrics`,
   NOT `/api/tenants/`.** That endpoint already returns per-tenant pod phases keyed by
   schema, and `infraMetrics()` already existed in `lib/api.js`, so this needed **no
