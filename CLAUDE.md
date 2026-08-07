@@ -994,15 +994,17 @@ that is worth knowing.** A UI-created tenant ("PULSE — AI Robo Pets") lived ~8
 working unattended, and the second tenant ever to do so after helpinghearts. While it was
 live it provided the last genuine cross-tenant isolation verification this platform has
 (see the top of this file). Teardown verified on all four: namespace `NotFound`, Tenant row
-gone, Domain rows gone, Postgres schema dropped, **and it left no new orphan schema** — the
-7 remaining schemas are `public`, `tilak` and the 5 documented historical orphans. Drift
-detector CLEAN afterwards on both signals.
+gone, Domain rows gone, Postgres schema dropped, **and it left no new orphan schema.** Drift
+detector CLEAN afterwards on both signals. (At the time this left 7 schemas — `public`,
+`tilak` and the five historical orphans; **the orphans were dropped later the same day, so
+the database now holds exactly `public` and `tilak`.** See BACKUP GAPS under Known issues.)
 **It never entered Terraform, and that is why its teardown was clean** — it was
 Django-only, so there was no state to orphan. Contrast `umbrella` below.
 
 **`umbrella` was DELETED 2026-08-03** through the platform UI's type-to-confirm delete
 flow. Clean on the Django side — namespace gone, tenant row gone, Postgres schema actually
-dropped, unlike the older demo tenants that left the five orphan schemas. **NOT clean on
+dropped, unlike the 2026-07-12/13 demo tenants that left the five orphan schemas (since
+dropped — see BACKUP GAPS). **NOT clean on
 the Terraform side:** umbrella was one of the `isolation_only_tenants`, so its two
 resources became phantoms in state and `terraform plan` went to `2 to add` against a
 namespace that no longer existed. Reconciled the same day (block removed from
@@ -1187,6 +1189,35 @@ resources exactly this way.**
   past `provisioning`. **A tenant stuck on `provisioning` therefore means EITHER in-flight
   OR failed, and nothing distinguishes them.** The `/tenants` card renders that ambiguity
   in its tooltip rather than smoothing it over — keep it that way.
+- **SAVING A `Tenant` ROW OVER AN EXISTING SCHEMA SILENTLY ADOPTS IT. django-tenants does
+  NOT warn, error, or migrate.** Found and fixed 2026-08-07, commit 3e7d1b0.
+  `Tenant.auto_create_schema = True`, so `TenantMixin.save()` calls
+  `create_schema(check_if_exists=True)`, and the existing-schema path in
+  `django_tenants/models.py` is literally:
+
+      if check_if_exists and schema_exists(self.schema_name):
+          return False
+
+  **It returns `False`.** No raise, no migration, no drop. So creating a tenant whose
+  schema already exists hands that tenant whatever is already in the schema — any
+  migration state, any leftover tables, **any user accounts** — and the calling code
+  reports success. This is invisible by construction: the tenant row is created, the API
+  returns 201, and nothing anywhere says "adopted" instead of "created".
+  **This was live, and it was one command away from mattering.** `seed_dev_data.py` would
+  have adopted the orphan `acme` schema, frozen 20 migrations back and carrying a superuser
+  row with `is_superuser`/`is_staff`/`is_active` all True — making that account reachable at
+  `acme.nexus.local`. Both halves are now closed: the command refuses via
+  `guard_no_orphan_schema()` (NOT overridable, including by `--force`), and the five orphan
+  schemas are dropped.
+  **The general rule: before creating a tenant programmatically, check `schema_exists()`
+  first and refuse if it does.** The `public` schema is the one legitimate exception — it
+  always pre-exists and django-tenants expects the public tenant to adopt it.
+  **Related trap in the same commit, and it is the more transferable lesson: a `DEBUG`-based
+  guard DOES NOT WORK ON THIS NODE.** `DEBUG = True` is hardcoded at `settings.py:27` and
+  does not read the `DEBUG` value in `.env`, so `if not settings.DEBUG: refuse` never fires
+  here. `seed_dev_data`'s production guard therefore keys on **"do any non-public tenants
+  exist"**, which actually fires. **Check that a guard can fire on the machine it protects
+  before trusting it** — same family as hard rule #2 and the bogus-password control.
 - **An emoji is NOT one character — size any emoji column for at least 2.** `'🛡️'` and
   `'⚙️'` are a base codepoint plus `U+FE0F VARIATION SELECTOR-16`, so `len()` is **2**,
   while `'🏢'` and `'⚡'` are 1. `Tenant.logo` is `max_length=16` for that reason; a
@@ -1470,11 +1501,33 @@ Terraform state — reconcile when it happens.
        archiving needs a Postgres restart (tenant-facing) and a repository to manage
        — deliberately deferred until "we have a verified restorable dump" was true,
        which it now is.
-  Also NOT done, and explicitly left alone: **five orphan schemas** (`acme`,
-  `cyberdyne`, `cyberdynetwo`, `skynet`, `wayne`, 1752 kB total) have no row in
-  `public.tenants_tenant` — leftovers from deleted demo tenants whose schemas were
-  never dropped. They are dumped and restored along with everything else. Harmless,
-  but do not be surprised by 14 schemas for 8 tenants + public.
+  **THE FIVE ORPHAN SCHEMAS ARE GONE — DROPPED 2026-08-07.** This entry used to say they
+  were "explicitly left alone ... harmless". They were audited before removal and the
+  "harmless" verdict turned out to be wrong in one specific, important way — see below.
+  **`nexus_core` now contains exactly TWO schemas: `public` and `tilak`.** The database is
+  12 MB. If you see any other schema, something created it.
+  **What they were:** `acme`, `cyberdyne`, `cyberdynetwo`, `skynet`, `wayne` — 1752 kB, 50
+  tables, 303 rows, all frozen at 2026-07-12/13, left by demo tenants whose rows were
+  deleted without dropping the schema. Contents were Django scaffolding (permissions,
+  content types, migration records) and no business data.
+  **The audit before dropping — worth keeping, because "unreferenced" needed proving:**
+  no `tenants_tenant` or `tenants_domain` rows, **no inbound cross-schema FKs** (the only
+  cross-schema FK in the whole database is `tilak.django_admin_log -> public.accounts_tenantuser`,
+  which survived the drop), no views, no functions, no non-default grants, no k8s objects,
+  zero Prometheus series, nothing in cron or the systemd timers, nothing in `nexus-ops/`.
+  **WHY THEY WERE NOT ACTUALLY HARMLESS — the finding that justified the drop.** `acme`
+  held a live **superuser row** (`Orca`, `is_superuser`/`is_staff`/`is_active` all True,
+  pbkdf2 hash, dated 2026-07-12), and `backend/tenants/management/commands/seed_dev_data.py`
+  would have **silently adopted that schema** — see the silent-adoption gotcha under Known
+  gotchas. A dormant superuser one management command away from being reachable at
+  `acme.nexus.local` is not a housekeeping item. **Both halves were fixed: the command now
+  refuses (commit 3e7d1b0) and the schemas are dropped.**
+  **Recovery if ever needed:** every backup taken before 2026-08-07 21:35Z contains all
+  five (390 TOC entries), plus a dedicated pre-drop dump at
+  `~/nexus-backups/predrop-20260807-213515Z/` (537 TOC entries, verified with
+  `pg_restore -l` before the drop ran). **That dump is DB-only** — no `.env`, no tfstate,
+  no off-box copy — because `sudo systemctl start nexus-backup.service` cannot authenticate
+  from the agent shell, so it was taken directly with `docker exec pg_dump`.
 - **Secrets in plaintext — CLOSED 2026-08-02 (Phase 2 step 3).** The DB password is
   rotated and no longer appears in any tracked file. Remaining, accepted, NOT closed:
   the credential still lands in plaintext on disk in two gitignored 0600 files
