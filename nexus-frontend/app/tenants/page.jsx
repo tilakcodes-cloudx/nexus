@@ -38,6 +38,10 @@ const CSS = `
 .p-ten .console{padding:18px;font-family:'JetBrains Mono';font-size:11px;line-height:1.75;color:#9fb2c9;overflow:auto}
 .p-ten .console .l{animation:fadeIn .3s}.p-ten .console .g{color:var(--green)}.p-ten .console .c{color:var(--cyan)}.p-ten .console .v{color:var(--violet)}.p-ten .console .d{color:var(--dim2)}
 .p-ten .regHead{display:flex;align-items:center;justify-content:space-between;margin:44px 0 18px}
+.p-ten .regempty{padding:30px 22px;border:1px dashed var(--line);border-radius:14px;font-family:'JetBrains Mono';font-size:12px;color:var(--dim);line-height:1.7;text-align:center}
+.p-ten .regempty b{color:#c8d6e8;font-family:'Inter';font-size:14px}
+.p-ten .regfail{padding:22px;border:1px solid rgba(244,63,94,.35);border-radius:14px;background:rgba(244,63,94,.05);font-family:'JetBrains Mono';font-size:12px;color:#ffc4cd;line-height:1.7}
+.p-ten .regempty .why,.p-ten .regfail .why{margin-top:8px;font-size:10.5px;color:var(--dim2);line-height:1.6}
 .p-ten .regHead .t{font-family:'JetBrains Mono';font-size:11px;letter-spacing:.24em;color:var(--dim);text-transform:uppercase}.p-ten .regHead .t b{color:var(--cyan)}
 .p-ten .regHead .count{font-family:'JetBrains Mono';font-size:11px;color:var(--dim)}
 .p-ten .tenants{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px}
@@ -113,13 +117,23 @@ const PHASES = [
   { t: 'Deployment Complete', log: ['<span class="g">✓ TENANT LIVE</span>'] },
 ];
 
-const SEED = [
-  { n: 'Acme Corp', s: 'acme.nexus.local', e: '🏢', c: '#22E0FF', pods: 2, html: '<h1 style="font-family:sans-serif">Acme Corporation</h1><p>Industrial excellence since 1888.</p>' },
-  { n: 'Globex', s: 'globex.nexus.local', e: '🌐', c: '#34D399', pods: 2, html: '<h1 style="font-family:sans-serif;color:green">Globex Worldwide</h1>' },
-  { n: 'Initech', s: 'initech.nexus.local', e: '⚙️', c: '#00ffcc', pods: 2, html: '<h1 style="font-family:sans-serif">Initech · TPS Reports</h1>' },
-  { n: 'Stark Industries', s: 'stark.nexus.local', e: '⚡', c: '#ffcc00', pods: 2, html: '<body style="background:#111;color:#ffcc00;font-family:sans-serif;text-align:center;padding:40px"><h1>STARK INDUSTRIES</h1><p>The future, engineered.</p></body>' },
-  { n: 'Wayne Enterprises', s: 'wayne.nexus.local', e: '🦇', c: '#1a1a2e', pods: 2, html: '<body style="background:#000;color:#eee;font-family:sans-serif;text-align:center;padding:40px"><h1>WAYNE ENTERPRISES</h1></body>' },
-];
+// SEED — five fictional companies (Acme, Globex, Initech, Stark, Wayne) — was
+// DELETED 2026-08-07. It had been the initial value of `tenants` state, and the
+// load effect only replaced it `if (res.data.length)`. So a SUCCESSFUL API
+// response carrying zero tenants left all five on screen, under the banner
+// "backend connected · live provisioning" and the count "5 tenants live".
+// An unreachable backend did the same, differing only in the banner.
+//
+// It was one deletion away from happening: nothing blocks deleting the last
+// tenant, and the platform had gone from 8 tenants to 1 in three days.
+//
+// The founding principle allows synthetic data only if it is LABELLED as such.
+// This was not labelled — it was indistinguishable from the real list, and the
+// count and banner actively asserted it was real. The fix is not a better
+// label: `tenants` now holds ONLY what the API returned, so there is no
+// fallback data left to leak. Empty renders as empty, unreachable renders as
+// an error.
+
 const EMOJI = ['🏢', '🛡️', '🚀', '⚙️', '🧬', '🔒', '🌐', '⚡'];
 
 // Maps Tenant.status (backend/tenants/models.py:15) to what the card shows.
@@ -179,7 +193,11 @@ export default function TenantsPage() {
   const [color, setColor] = useState('#F43F5E');
   const [logo, setLogo] = useState('🛡️');
   const [html, setHtml] = useState('<h1>Welcome to Umbrella Corp</h1><p>Our isolated tenant, live on NEXUS.</p>');
-  const [tenants, setTenants] = useState(SEED);
+  // ONLY ever holds what the API returned. Starts empty, never seeded — see
+  // the SEED note above. [] means "the API said zero"; tenantsErr non-null
+  // means "we could not ask", and those two must never render alike.
+  const [tenants, setTenants] = useState([]);
+  const [tenantsErr, setTenantsErr] = useState(null);
   // null = pod counts NOT KNOWN yet (or the metrics call failed). Never {}.
   const [podCounts, setPodCounts] = useState(null);
   const [running, setRunning] = useState(false);
@@ -239,23 +257,30 @@ export default function TenantsPage() {
       const res = await listTenants();
       if (res.ok && Array.isArray(res.data)) {
         setBackend('live');
-        if (res.data.length) {
-          setTenants(res.data.map((t) => ({
-            id: t.id, schema: t.schema_name,
-            n: t.name, s: (t.subdomain || t.schema_name || 'tenant') + '.orcanexus.online',
-            // Was hardcoded '🏢' — that, plus the value never being sent, is
-            // what made the picker look broken. Falls back to the building only
-            // when the backend genuinely has nothing (pre-migration rows).
-            e: t.logo || '🏢', c: t.theme_color || '#22E0FF', html: t.site_html || `<h1>${t.name}</h1>`,
-            // Carried through RAW, with no `|| 'active'` fallback. A missing
-            // status must render as UNKNOWN, never as green — the whole reason
-            // this field got wired up is that the card used to claim "Running"
-            // unconditionally.
-            status: t.status,
-          })));
-        }
+        setTenantsErr(null);
+        // UNCONDITIONAL. This used to be `if (res.data.length)`, which left the
+        // previous value in place on an empty response — and the previous value
+        // was five fictional companies. An empty list is a real answer and must
+        // overwrite, not be skipped.
+        setTenants(res.data.map((t) => ({
+          id: t.id, schema: t.schema_name,
+          n: t.name, s: (t.subdomain || t.schema_name || 'tenant') + '.orcanexus.online',
+          // Was hardcoded '🏢' — that, plus the value never being sent, is
+          // what made the picker look broken. Falls back to the building only
+          // when the backend genuinely has nothing (pre-migration rows).
+          e: t.logo || '🏢', c: t.theme_color || '#22E0FF', html: t.site_html || `<h1>${t.name}</h1>`,
+          // Carried through RAW, with no `|| 'active'` fallback. A missing
+          // status must render as UNKNOWN, never as green — the whole reason
+          // this field got wired up is that the card used to claim "Running"
+          // unconditionally.
+          status: t.status,
+        })));
       } else {
         setBackend('demo');
+        // Cannot ask != nothing there. Keep the list EMPTY and record why, so
+        // the render can tell the two apart instead of showing a count.
+        setTenants([]);
+        setTenantsErr(res.error || 'backend not reachable');
       }
     })();
   }, []);
@@ -369,7 +394,37 @@ export default function TenantsPage() {
           </div>
         </div>
 
-        <div className="regHead"><div className="t"><b>ISOLATED</b> · NOT IDENTICAL</div><div className="count">{tenants.length} tenants live</div></div>
+        <div className="regHead">
+          <div className="t"><b>ISOLATED</b> · NOT IDENTICAL</div>
+          {/* The count must never be a number we did not get from the API.
+              While checking, and when the call failed, it is an em-dash. */}
+          <div className="count">{
+            backend === 'checking' ? '\u2014'
+              : tenantsErr ? '\u2014'
+              : `${tenants.length} tenant${tenants.length === 1 ? '' : 's'} live`
+          }</div>
+        </div>
+
+        {/* Four states, and none of them invents a tenant.
+            1. checking      - request in flight, claim nothing
+            2. error         - could not ask; show the real reason, no cards
+            3. live + empty  - a REAL answer. Zero is not a failure.
+            4. live + N>0    - the cards                                      */}
+        {backend === 'checking' ? (
+          <div className="regempty">Checking the tenant registry\u2026</div>
+        ) : tenantsErr ? (
+          <div className="regfail">
+            <b>Cannot list tenants.</b> This is not a report that there are none \u2014
+            the registry could not be reached, so the number of tenants is unknown.
+            <div className="why">{tenantsErr}</div>
+          </div>
+        ) : tenants.length === 0 ? (
+          <div className="regempty">
+            <b>No tenants yet.</b>
+            <div className="why">The registry is empty. Deploy one with the form above and
+            it will appear here \u2014 this panel shows only what the backend actually returns.</div>
+          </div>
+        ) : (
         <div className="tenants">
           {tenants.map((t, i) => (
             <div className={'tcard' + (killing && killing.id === t.id ? ' dying' : '')} key={t.id || i}>
@@ -390,6 +445,7 @@ export default function TenantsPage() {
             </div>
           ))}
         </div>
+        )}
       </div>
 
       {confirm && (
