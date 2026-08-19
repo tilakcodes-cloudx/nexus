@@ -259,22 +259,64 @@ Kyverno registering its webhook, during which a pod created in a tenant
 namespace is admitted unchecked.
 
 **The window has NOT been measured yet, and this section will not carry a
-number until it has.** Kyverno was installed at 14:59 UTC on 2026-08-19, about
-three hours into the boot that began at 11:59; that boot is still running as of
-this writing, so there has been no Kyverno-era reboot and the gap has never had
-an opportunity to occur. Any figure here today would be an estimate wearing a
-measurement's clothes, which is the failure this whole section documents.
+number until it has.** `nexus-ops/kyverno-boot-window-results.md` is the ledger,
+**currently n = 0**. It fixes the methodology in advance: minimum three boots
+before any figure lands here, report the range and the max rather than the mean,
+and treat a single sample as provisional. The rules were written before any data
+existed, so a convenient first result cannot become "the number".
 
-`nexus-ops/measure-kyverno-boot-window.sh` captures it on the next natural
-reboot, and `nexus-ops/kyverno-boot-window-results.md` is the ledger it feeds —
-**currently n = 0**. That file fixes the methodology in advance: minimum three
-boots before any figure lands here, report the range and the max rather than the
-mean, and treat a single sample as provisional. The rules were written before
-any data existed, so a convenient first result cannot become "the number". Run it once afterwards; it reads timestamps already recorded, so it is
-correct whenever it runs during that boot. It **refuses** rather than reporting
-when the measurement would be invalid — exit 2 if Kyverno was installed after
-the boot (which is what it returns today), exit 3 if the webhook is absent right
-now, exit 1 if either endpoint cannot be established.
+> **⚠ CORRECTION 2026-08-19 — the deregistration above does NOT reproduce on a
+> real reboot, and the first measurement attempt was lost to a broken method.**
+> The node rebooted at 20:03:59, the first Kyverno-era reboot. Two things came
+> out of it and neither is a window figure:
+>
+> 1. **The webhook object SURVIVED the reboot.** Its `creationTimestamp` is
+>    still `2026-08-19T15:19:11Z`, from the previous boot, while `generation` is
+>    4 and its `managedFields` time is `20:06:57Z` on this boot. Kyverno
+>    **patched** the existing object rather than deleting and recreating it. So
+>    the table above — measured by `kubectl scale --replicas=0`, and correct for
+>    that scenario — does **not** describe what a power-key shutdown does. A
+>    surviving webhook config with `failurePolicy: Fail` and its rules intact
+>    would fail *closed* during the boot gap, not admit unchecked. **That is a
+>    materially different exposure and it is now an open question, not a
+>    finding.** The probe distinguishes the two cases explicitly; do not assume
+>    either until n ≥ 3 says so.
+> 2. **The measurement itself was not taken**, because the script computed
+>    `webhook.creationTimestamp − api_ready`, and that quantity is frozen at
+>    first install forever. It would have produced a negative number and exited
+>    1 rather than publishing a false one, but it could never have produced a
+>    right one. Recorded as a methodology failure in the ledger, **not** as a
+>    data point.
+
+`nexus-ops/measure-kyverno-boot-window.sh` was rewritten to a **direct
+behavioural probe**: from boot it applies
+`nexus-ops/kyverno-violation-control.yaml` every second, timestamping and
+classifying each attempt, and the window is the gap between api-ready and the
+first attempt Kyverno actually rejects — bracketed by the last attempt that was
+not enforced. It uses server-side dry run by default (the webhook declares
+`sideEffects=NoneOnDryRun`, so it is invoked exactly as on a real create) so the
+probe cannot itself create a privileged pod during the very window in which
+nothing is policing one.
+
+Each attempt lands in one of five states, not two: **ENFORCED**, **UNCHECKED**
+(admitted — the exposure, caught in the act), **FAIL_CLOSED** (webhook
+registered but unreachable: nothing admitted, nothing evaluated either),
+**BLOCKED_OTHER** (the namespace ResourceQuota also rejects this pod, and a
+probe scoring "rejected" as "enforced" would report protection that is not
+there), and **API_DOWN**. It **refuses** rather than reporting when the
+measurement would be invalid — exit 2 if Kyverno post-dates the boot *or if the
+probe started after the window had already closed*, exit 3 if enforcement never
+returns, exit 1 if an endpoint cannot be established.
+
+**It must be started at boot, not by hand.** Enforcement returned ~33s after
+api-ready on the 20:03:59 boot; a human power-keying the laptop on and opening a
+terminal is minutes late and the script will correctly refuse every time (it
+did, at +1074s, on 2026-08-19). `nexus-ops/nexus-kyverno-boot-window.service`
+is the one-shot unit that starts it early enough; installing it needs sudo and
+is the outstanding human step. Branch coverage:
+`nexus-ops/test-boot-window-measure.sh`, **77 checks**, with four targeted
+mutants of the script confirmed to break it (and 57 failures against the
+withdrawn `creationTimestamp` version) — so it is known able to fail.
 
 **The exposure is narrower than "a window exists" suggests, and this part IS
 measured.** Admission happens only on CREATE, and a reboot does not re-create

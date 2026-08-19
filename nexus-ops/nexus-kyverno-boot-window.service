@@ -1,0 +1,64 @@
+# NEXUS — capture the Kyverno unenforced boot window, once, at boot.
+#
+# WHY A UNIT AND NOT "run it after you log in":
+# measure-kyverno-boot-window.sh brackets the window between its own probe
+# attempts, so it has to be running BEFORE enforcement returns. On the
+# 2026-08-19 20:03:59 boot the webhook was rewritten 33s after api-ready. A
+# human power-keys the laptop on, waits for a desktop, opens a terminal — that
+# is minutes, and the script will correctly refuse with "STARTED TOO LATE"
+# (exit 2) every single time. Without this unit the measurement cannot be taken.
+#
+# INSTALL (needs sudo — a human runs this, the agent shell cannot authenticate):
+#   sudo cp nexus-ops/nexus-kyverno-boot-window.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable nexus-kyverno-boot-window.service
+#
+# READ THE RESULT after the next boot:
+#   journalctl -u nexus-kyverno-boot-window.service -b --no-pager
+#   ls /home/orcab/kyverno-boot-window/
+#
+# UNINSTALL once the ledger reaches n=3 (that is the point of it, not a chore):
+#   sudo systemctl disable --now nexus-kyverno-boot-window.service
+#
+# Exit codes are the script's: 0 measured, 2 not a valid boot measurement,
+# 3 enforcement never returned (a live finding), 1 unknown. 2 and 3 are not
+# failures of the unit — 2 is the script refusing to invent a number.
+
+[Unit]
+Description=NEXUS Kyverno boot-window measurement (one shot, at boot)
+Documentation=file:///home/orcab/nexus/nexus-ops/kyverno-boot-window-results.md
+# NOT After=k3s.service. k3s.service reaches active at roughly the moment the
+# API server is ready, which is the moment being measured — ordering after it
+# would start the probe on the wrong side of t0. Starting early is free: the
+# loop classifies an unreachable API as API_DOWN and keeps waiting.
+After=network.target
+Wants=k3s.service
+
+[Service]
+Type=oneshot
+User=orcab
+Group=orcab
+WorkingDirectory=/home/orcab/nexus
+# hard rule #5 — systemd units inherit nothing from a login shell. KUBECONFIG
+# and PATH are exactly what a bare `kubectl` needs, and their absence shows up
+# as "connection to the server localhost:8080 was refused", which this script
+# would classify as API_DOWN and then wait out the whole deadline.
+Environment=KUBECONFIG=/home/orcab/.kube/config
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=KUBECTL=/usr/local/bin/kubectl
+Environment=OUTDIR=/home/orcab/kyverno-boot-window
+# Generous: the probe may start well before k3s does, and DEADLINE is counted
+# from the probe's first attempt, not from api-ready.
+Environment=DEADLINE=600
+Environment=INTERVAL=1
+ExecStart=/home/orcab/nexus/nexus-ops/measure-kyverno-boot-window.sh
+# 2 (refused to measure) and 3 (enforcement never returned) are real, intended
+# outcomes that must land in the journal as themselves. Marking them success
+# would be reporting green over a finding.
+SuccessExitStatus=0
+TimeoutStartSec=900
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
