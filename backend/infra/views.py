@@ -883,6 +883,57 @@ def cost_report(request):
         req_now = len(req_series)
     except Exception:
         req_now = None
+    # host_utilisation was HARDCODED as BLOCKED, with "node-exporter scrape target
+    # is DOWN (context deadline exceeded against 192.168.31.100:9100)" as literal
+    # prose. It checked nothing. node-exporter recovered on 2026-08-05 when the
+    # two-network-manager fix landed and the node stopped flipping between .100 and
+    # .131, so this reported a WORKING capability as unavailable for two weeks.
+    #
+    # Same bug as ceiling.finding and headline.driver, inverted: those overstated,
+    # this understated. Both directions are the same defect — a sentence asserting
+    # a state nothing measured. Now computed.
+    try:
+        _hs = _prom('count({__name__=~"node_.+"})')
+        # Prometheus returns an EMPTY result for count() over no series, not a 0.
+        host_series = int(float(_hs[0]['value'][1])) if _hs else 0
+        host_err = None
+    except Exception as e:
+        host_series = None
+        host_err = '%s: %s' % (type(e).__name__, e)
+
+    if host_series is None:
+        host_utilisation = {
+            'status': 'UNKNOWN',
+            'series_present_now': None,
+            'why': 'Could not query Prometheus for node_* series (%s), so whether '
+                   'host-level metrics exist cannot be determined right now. This is '
+                   'not a statement that they are missing.' % host_err,
+        }
+    elif host_series == 0:
+        host_utilisation = {
+            'status': 'BLOCKED',
+            'series_present_now': 0,
+            'why': 'No node_* series are being recorded, so there is no host CPU or '
+                   'memory history. Check the scrape target health before assuming '
+                   'node-exporter is at fault — the 2026-08-03 outage was pod->host-IP '
+                   'routing (reachable from the host, timing out from inside the '
+                   'Prometheus pod), not node-exporter, and restarting node-exporter '
+                   'would have fixed nothing.',
+        }
+    else:
+        host_utilisation = {
+            'status': 'AVAILABLE — not yet used as a cost driver',
+            'series_present_now': host_series,
+            'why': 'Host CPU and memory series ARE being recorded (%d node_* series). '
+                   'They are not yet wired into any figure on this page; doing so is a '
+                   'Phase 3 follow-up. IMPORTANT FOR H5: this does NOT make wall power '
+                   'measurable. node-exporter exposes battery and PSU voltage/current '
+                   '(node_power_supply_*) but no system power draw, and on AC the '
+                   'battery current reads ~0.001 A because it measures charge flow, '
+                   'not consumption. The 25 W electricity input remains a DECLARED '
+                   'assumption, not a measurement.' % host_series,
+        }
+
     partial = {
         'request_counts': {
             'status': 'PARTIAL — NOT used as a cost driver',
@@ -897,12 +948,7 @@ def cost_report(request):
             ),
         },
         'egress_bytes': {'status': 'PARTIAL — NOT used as a cost driver', 'why': EGRESS_NOTE},
-        'host_utilisation': {
-            'status': 'BLOCKED',
-            'why': 'node-exporter scrape target is DOWN (context deadline exceeded '
-                   'against 192.168.31.100:9100). No host CPU/memory/power series are '
-                   'currently being recorded.',
-        },
+        'host_utilisation': host_utilisation,
     }
 
     return Response({
