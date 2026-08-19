@@ -1,0 +1,25 @@
+# Keeps the Trivy vulnerability DB current for the B3 image scan gate.
+# See nexus-ops/trivy-db-refresh.sh for why this is scheduled rather than done
+# inline by the scan, and why the gate ALSO asserts freshness independently.
+
+[Unit]
+Description=NEXUS Trivy vulnerability DB refresh
+Documentation=file:///home/orcab/nexus/nexus-ops/trivy-db-refresh.sh
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=orcab
+Group=orcab
+# hard rule #5 — systemd units inherit nothing from a login shell.
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=TRIVY_CACHE_DIR=/home/orcab/.cache/nexus-trivy
+ExecStart=/home/orcab/nexus/nexus-ops/trivy-db-refresh.sh
+# A 1.3 GB download on a laptop's WiFi. Generous, but bounded.
+TimeoutStartSec=1800
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

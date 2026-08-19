@@ -130,6 +130,74 @@ a pod declaring no limits. Kept because the quota's rejection says "exceeded
 quota" while this names the missing field, and because the quota can be changed
 independently of this contract.
 
+### 1.8 `require-digest-pinned-image`
+
+    image  must match  *@sha256:*
+
+on every container, init container and ephemeral container.
+
+> NEXUS container contract [require-digest-pinned-image]: every container image
+> in a tenant namespace must be pinned by digest (name@sha256:...), not by a
+> floating tag. A tag can resolve to different bytes than the ones the image
+> scan gate examined, which would make the scan verdict describe an image that
+> is not the one running. Tenant images are pinned automatically by the
+> provisioner after scanning — see backend/tenants/image_scan.py.
+
+**Why: this rule is the other half of B3, and it deliberately does no scanning.**
+The vulnerability scan lives in `backend/tenants/image_scan.py` and runs
+synchronously in the Django provisioner, before the Deployment exists. It cannot
+live at admission:
+
+* **Kyverno has no scanner.** Its rule types are `validate / mutate / generate /
+  verifyImages / context / imageExtractors`, and `verifyImages` checks
+  Cosign/Notary *signatures and attestations*, not vulnerabilities. Gating on
+  CVEs here would need a signed scan attestation, which an arbitrary
+  tenant-supplied public image will never carry.
+* **The time budget is off by an order of magnitude.** Measured on this node
+  2026-08-19: **60.5 s cold** (1.3 GB DB download), **12.6 s** warm-DB but new
+  image, **4.1–4.7 s** fully warm. The webhook timeout is **10 s**; Kubernetes
+  caps it at **30 s**.
+* **Admission fires far more often than deploys.** Every HPA scale-up,
+  ReplicaSet replacement, eviction and reboot re-admits pods. A scan here would
+  gate pod *recovery* on a 1.3 GB network fetch, on a laptop that is power-keyed
+  off daily and that has a measured window at every boot where Kyverno is not
+  even up (§5.2).
+
+So the split is **expensive check at the door, cheap invariant at admission**.
+This rule costs a string comparison and guarantees the one property that makes
+the scan mean anything: *what runs is what was scanned*. Without it a floating
+tag could resolve to different bytes between the scan and the pull, and the
+stored verdict would describe an image that is not the one running.
+
+**Honest limit: digest-pinned is not the same as scanned.** This proves the
+image is immutable, not that this platform ever looked at it — someone with
+`kubectl` can pin a digest the gate never saw. Closing that needs a
+scanned-digest allowlist ConfigMap read via Kyverno `context`, deliberately out
+of scope: it adds a GC and lifecycle burden, and on a single node anyone with
+`kubectl` can disable Kyverno outright anyway. The threat model this addresses
+is the tenant arriving through the API.
+
+**What this rule broke, and how it was fixed rather than exempted.** Two
+platform paths create pods *inside* tenant namespaces and both used floating
+tags:
+
+| path | image | fixed to |
+|---|---|---|
+| `backend/infra/views.py` surge load generator | `busybox:1.36` | `busybox@sha256:73aaf090…` |
+| `nexus-ops/probe-isolation.sh` probe pod | `curlimages/curl` | `curlimages/curl@sha256:7c12af72…` |
+
+Neither was exempted, for the reason already recorded against the surge Job: an
+exemption is a permanent hole in the namespace the contract exists to protect,
+and it would mean the isolation probe ran under different rules than the
+workload it probes. Both digests were resolved *and scanned* on 2026-08-19 —
+busybox 0 CRITICAL / 0 HIGH, curl 0 CRITICAL / 1 fixable HIGH (which does not
+block; see the calibration in `image_scan.py`).
+
+The surge path is the more dangerous of the two, and in exactly the way its own
+comment already warned about: the **Job** object would have applied cleanly
+while every **pod** it created was refused, so `/api/infra/surge` would have
+reported a surge that generated nothing.
+
 ---
 
 ## 2. What a compliant pod looks like

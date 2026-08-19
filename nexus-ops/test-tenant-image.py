@@ -204,9 +204,18 @@ class FakeTenant:
     """Stands in for an existing row. save() must never be reached on the
     reject path — if it is, the guard let a redeploy through."""
 
-    def __init__(self, image):
+    def __init__(self, image, resolved=None):
         self.schema_name = 'existing'
         self.image = image
+        # B3. A tenant that has already been through the image scan gate carries
+        # the digest that was actually scanned. The default mirrors that, so the
+        # redeploy cases below exercise the ordinary path: already scanned, so
+        # no rescan, and the DIGEST is what gets deployed rather than the tag.
+        # Pass resolved='' to simulate a row created before B3 existed.
+        self.image_resolved = resolved if resolved is not None else (
+            (image.split(':')[0].split('@')[0] + '@sha256:' + 'f' * 64) if image else '')
+        self.image_scan_summary = ''
+        self.image_scanned_at = None
         self.site_html = ''
         self.status = 'active'
         self.saved = 0
@@ -226,18 +235,112 @@ class FakeQS:
         return self.obj
 
 
-def run_create(existing_image, payload_image):
+SCANS = []
+
+
+def _fake_scan(ref, **kw):
+    """Stand in for image_scan.scan_image. Records what was asked.
+
+    THE SCANNER IS STUBBED HERE ON PURPOSE. Its own branches are covered by
+    test-image-scan.py against recorded Trivy reports; what THIS file tests is
+    the wiring — that the gate runs before anything is created, that the
+    resolved digest is what reaches the provisioner, and that a refusal leaves
+    nothing behind. Calling real Trivy here would make this suite need docker, a
+    network and 13 seconds per case.
+    """
+    SCANS.append(ref)
+    if 'blocked' in ref:
+        return {'blocked': True, 'resolved': '', 'summary': 'BLOCKED: CRITICAL 1 (1 fixable)',
+                'counts': {'CRITICAL': 1}, 'fixable_counts': {'CRITICAL': 1},
+                'blocking': [{'id': 'CVE-9999-1', 'pkg': 'p', 'installed': '1',
+                              'fixed': '2', 'severity': 'CRITICAL'}]}
+    if 'unscannable' in ref:
+        raise ts.image_scan.ImageScanError('stub: scanner unavailable')
+    return {'blocked': False,
+            'resolved': ref.split(':')[0].split('@')[0] + '@sha256:' + 'a' * 64,
+            'summary': 'passed: no CRITICAL or HIGH findings',
+            'counts': {}, 'fixable_counts': {}, 'blocking': []}
+
+
+class FakeManager:
+    """Tenant.objects for the FIRST-DEPLOY path: nothing exists yet."""
+
+    def __init__(self):
+        self.created = None
+
+    def filter(self, **kw):
+        return self
+
+    def first(self):
+        return None
+
+    def create(self, **kw):
+        # Records that a row WOULD have been created. In the real model this
+        # call also creates the Postgres schema, which is why the tests below
+        # assert it never happens on a refusal.
+        self.created = FakeTenant(kw.get('image', ''), resolved='')
+        self.created.schema_name = kw.get('schema_name', '')
+        self.created.site_html = kw.get('site_html', '') or ''
+        return self.created
+
+
+class _NoRows:
+    def get_or_create(self, *a, **kw):
+        return (None, False)
+
+    def filter(self, *a, **kw):
+        return self
+
+    def exists(self):
+        return True   # a user already exists -> create() skips TenantUser
+
+
+def run_create_new(payload_image):
+    """Drive create() with NO existing tenant — the first-deploy path.
+
+    Returns (outcome, created_row_or_None, provision_calls). The middle value is
+    what proves a refusal left nothing behind.
+    """
+    real_objs, real_prov = ts.Tenant.objects, ts.provision_tenant_namespace
+    real_scan, real_dom, real_usr = (
+        ts.image_scan.scan_image, ts.Domain.objects, ts.TenantUser.objects)
+    mgr, calls = FakeManager(), []
+    del SCANS[:]
+    ts.Tenant.objects = mgr
+    ts.Domain.objects = _NoRows()
+    ts.TenantUser.objects = _NoRows()
+    ts.provision_tenant_namespace = lambda schema, **kw: calls.append((schema, kw))
+    ts.image_scan.scan_image = _fake_scan
+    try:
+        data = {'subdomain': 'brandnew'}
+        if payload_image:
+            data['image'] = payload_image
+        try:
+            ts.TenantSerializer().create(dict(data))
+            return 'ok', mgr.created, calls
+        except drf.ValidationError as e:
+            return 'rejected:%s' % e, mgr.created, calls
+    finally:
+        ts.Tenant.objects, ts.provision_tenant_namespace = real_objs, real_prov
+        ts.image_scan.scan_image = real_scan
+        ts.Domain.objects, ts.TenantUser.objects = real_dom, real_usr
+
+
+def run_create(existing_image, payload_image, resolved=None):
     """Drive TenantSerializer.create() against a fake existing tenant.
 
     The image guard raises BEFORE any save() or cluster call, so the reject
     path touches nothing. The accept path is neutered by swapping
-    provision_tenant_namespace for a recorder.
+    provision_tenant_namespace for a recorder and scan_image for a stub.
     """
-    fake = FakeTenant(existing_image)
+    fake = FakeTenant(existing_image, resolved=resolved)
     real_objs, real_prov = ts.Tenant.objects, ts.provision_tenant_namespace
+    real_scan = ts.image_scan.scan_image
     calls = []
+    del SCANS[:]
     ts.Tenant.objects = FakeQS(fake)
     ts.provision_tenant_namespace = lambda schema, **kw: calls.append((schema, kw))
+    ts.image_scan.scan_image = _fake_scan
     try:
         data = {'subdomain': 'existing'}
         if payload_image is not None:
@@ -249,6 +352,7 @@ def run_create(existing_image, payload_image):
             return 'rejected:%s' % e, fake, calls
     finally:
         ts.Tenant.objects, ts.provision_tenant_namespace = real_objs, real_prov
+        ts.image_scan.scan_image = real_scan
 
 
 out, fake, calls = run_create('acme/web:v1', 'evil/backdoor:latest')
@@ -257,14 +361,21 @@ check('...and the error names create-only', 'create-only' in out, out)
 eq('...and nothing was saved', fake.saved, 0)
 eq('...and the cluster was never touched', calls, [])
 
+PINNED = 'acme/web@sha256:' + 'f' * 64
+
 out, fake, calls = run_create('acme/web:v1', 'acme/web:v1')
 eq('repeating the SAME image is a no-op, not an error', out, 'ok')
 eq('...and it still provisions', len(calls), 1)
-eq('...with the image from the ROW', calls[0][1].get('image'), 'acme/web:v1')
+# B3: the ROW is still the source of truth, but what reaches the provisioner is
+# the DIGEST that was scanned, not the tag that was typed. Deploying the tag
+# would let the running bytes differ from the scanned bytes.
+eq('...with the DIGEST from the row, not the tag', calls[0][1].get('image'), PINNED)
+eq('...and does NOT rescan an already-scanned image', SCANS, [])
 
 out, fake, calls = run_create('acme/web:v1', None)
 eq('redeploy with no image supplied keeps the stored one', out, 'ok')
-eq('...still provisions with the stored image', calls[0][1].get('image'), 'acme/web:v1')
+eq('...still provisions with the stored digest', calls[0][1].get('image'), PINNED)
+eq('...and still does not rescan', SCANS, [])
 
 out, fake, calls = run_create('', None)
 eq('default-image tenant redeploys fine', out, 'ok')
@@ -294,14 +405,70 @@ check('control: an unhardened container FAILS the hardening test',
       bad.get('securityContext') is None, bad.get('securityContext'))
 
 print()
-print('=== 7. HONEST: policy NOT enforced here (asserted so it cannot drift) ===')
-eq('an unpinned floating tag is ACCEPTED today', accepted('acme/web:latest'),
+print('=== 7. POLICY IS NOW ENFORCED — but NOT in validate_image() ===')
+# REWRITTEN FOR B3, ON PURPOSE. This section used to assert that an unpinned
+# tag, an arbitrary registry and a missing digest were all ACCEPTED, with a note
+# saying those assertions "SHOULD fail and be rewritten" once the guard landed.
+# The guard is backend/tenants/image_scan.py and it has landed, so this is that
+# rewrite.
+#
+# What did NOT change is validate_image(): it is still SHAPE validation and
+# still accepts all three. The policy moved into create(), not into the field
+# validator, and keeping that boundary is deliberate — a field validator cannot
+# scan, and half a policy in two places is how a rule gets enforced on one path
+# and not the other.
+eq('shape validation still ACCEPTS a floating tag', accepted('acme/web:latest'),
    'acme/web:latest')
-eq('an arbitrary registry is ACCEPTED today',
+eq('shape validation still ACCEPTS an arbitrary registry',
    accepted('totally-untrusted.example.net/x/y:1'), 'totally-untrusted.example.net/x/y:1')
-eq('no digest is required today', accepted('nginx'), 'nginx')
-print('  NOTE: the three above are the admission controller\'s job. When it')
-print('        lands, these assertions SHOULD fail and be rewritten on purpose.')
+eq('shape validation still ACCEPTS a bare name', accepted('nginx'), 'nginx')
+print('  ^ these are INPUTS. What is now enforced is what gets DEPLOYED:')
+
+# The three properties that are genuinely enforced now, each asserted through
+# create() rather than through the field validator.
+out, created, calls = run_create_new('acme/web:latest')
+eq('a floating tag is SCANNED on first deploy', SCANS, ['acme/web:latest'])
+eq('...and what is deployed is a DIGEST, never the tag',
+   calls[0][1].get('image'), 'acme/web@sha256:' + 'a' * 64)
+check('...and the digest is recorded on the row',
+      created and created.image_resolved.startswith('acme/web@sha256:'),
+      created and created.image_resolved)
+check('...and the tag the tenant typed is PRESERVED, not overwritten',
+      created and created.image == 'acme/web:latest', created and created.image)
+
+out, created, calls = run_create_new('evil/blocked:v1')
+check('an image that FAILS the scan is REJECTED', out.startswith('rejected'), out)
+check('...and the refusal names the CVE', 'CVE-9999-1' in out, out)
+eq('...and the cluster was never touched', calls, [])
+# THE ONE THAT MATTERS MOST. Tenant.objects.create() also creates the Postgres
+# schema (auto_create_schema=True), so a gate that ran after it would leave an
+# orphan row and an orphan schema behind on every refusal. This project has
+# already spent a session dropping five such schemas, one holding a live
+# superuser. A refusal must leave NOTHING.
+eq('...and NO tenant row was created', created, None)
+
+out, created, calls = run_create_new('x/unscannable:v1')
+check('an image that cannot be SCANNED is also refused (fails closed)',
+      out.startswith('rejected'), out)
+check('...and says the answer is unknown rather than blaming the image',
+      'answer is unknown' in out, out)
+eq('...and no tenant row was created either', created, None)
+eq('...and the cluster was never touched', calls, [])
+
+out, created, calls = run_create_new('')
+eq('no image supplied -> no scan at all', SCANS, [])
+eq('...and the provisioner gets None, i.e. the platform default',
+   calls[0][1].get('image'), None)
+
+# Registry allowlisting is STILL not done, and that is a decision, not a gap
+# nobody noticed. Asserted so it cannot drift silently, exactly as the three
+# assertions this section replaced were before B3.
+out, created, calls = run_create_new('totally-untrusted.example.net/x/y:1')
+eq('an arbitrary registry is still admitted IF IT SCANS CLEAN — no allowlist',
+   out, 'ok')
+print('  NOTE: registry allowlisting and signature verification remain unbuilt.')
+print('        If either lands, the assertion directly above SHOULD fail and be')
+print('        rewritten on purpose — the same handoff B0 left for B3.')
 
 print()
 print('=' * 62)

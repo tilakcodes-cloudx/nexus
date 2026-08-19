@@ -1,6 +1,9 @@
 import re
 
+from django.utils import timezone
+
 from .k8s_provisioner import provision_tenant_namespace
+from . import image_scan
 from rest_framework import serializers
 from .models import Tenant, Domain
 from accounts.models import TenantUser
@@ -47,8 +50,16 @@ class TenantSerializer(serializers.ModelSerializer):
             'id', 'schema_name', 'name', 'admin_email',
             'theme_color', 'logo', 'country', 'status', 'created_on',
             'subdomain', 'site_html', 'username', 'password', 'image',
+            # B3 verdict of record. Read-only: these are written by the scan
+            # gate, never supplied by the caller — a client that could set
+            # image_resolved could pin a digest nothing ever scanned, which is
+            # precisely the property the gate exists to establish.
+            'image_resolved', 'image_scanned_at', 'image_scan_summary',
         ]
-        read_only_fields = ['id', 'schema_name', 'status', 'created_on']
+        read_only_fields = [
+            'id', 'schema_name', 'status', 'created_on',
+            'image_resolved', 'image_scanned_at', 'image_scan_summary',
+        ]
 
     def validate_subdomain(self, value):
         # Normalize only. Redeploy of an existing subdomain is allowed and is
@@ -95,6 +106,34 @@ class TenantSerializer(serializers.ModelSerializer):
         # doesn't already exist, so redeploys reusing the same login are fine.
         return value
 
+    def _run_image_gate(self, image):
+        """B3 — scan a tenant-supplied image and refuse it if it fails the gate.
+
+        Returns the verdict on success. Raises ValidationError on a blocked
+        image AND on a scan that could not be completed.
+
+        THOSE TWO ARE DELIBERATELY THE SAME OUTCOME FOR THE CALLER, and the
+        distinction is preserved only in the message. "The scanner was
+        unavailable so we admitted it" is the exact green-over-nothing shape
+        that hard rule #2 exists for — a stale DB, a docker outage or an
+        unreachable registry must not become a free pass. The tenant always has
+        a working alternative: omit `image` and get the platform default, which
+        needs no scan.
+        """
+        try:
+            verdict = image_scan.scan_image(image)
+        except image_scan.ImageScanError as exc:
+            raise serializers.ValidationError({'image': (
+                'The image scan gate could not evaluate %r, so this image is '
+                'refused. This is NOT a finding about the image — it means the '
+                'scan did not run and the answer is unknown.\n\n%s\n\n'
+                'Omit "image" to deploy on the platform default, which requires '
+                'no scan.' % (image, exc))})
+        if verdict['blocked']:
+            raise serializers.ValidationError(
+                {'image': image_scan.format_rejection(image, verdict)})
+        return verdict
+
     def create(self, validated_data):
         subdomain = validated_data.pop('subdomain')
         username = validated_data.pop('username', '') or ''
@@ -102,6 +141,43 @@ class TenantSerializer(serializers.ModelSerializer):
         schema_name = subdomain.lower().strip()
 
         existing = Tenant.objects.filter(schema_name=schema_name).first()
+
+        # ---- B3 IMAGE GATE — runs BEFORE anything is created ----------------
+        # Placement is load-bearing, not stylistic. Tenant.objects.create() also
+        # creates the Postgres schema (auto_create_schema=True), so a scan that
+        # raised *after* it would leave an orphan row and an orphan schema
+        # behind on every refusal — and this project has already spent a session
+        # cleaning up five orphan schemas, one of which held a live superuser.
+        # A refused image must leave NOTHING behind.
+        #
+        # The effective image is read the same way the provisioner reads it:
+        # from the ROW on redeploy (image is create-only), from the payload on
+        # first deploy. Scanning validated_data on a redeploy would scan an
+        # image that is about to be rejected anyway.
+        if existing:
+            requested_image = validated_data.pop('image', None)
+            if requested_image and requested_image != existing.image:
+                raise serializers.ValidationError({'image': (
+                    'Image is create-only and cannot be changed on redeploy. '
+                    'Tenant %r is currently on %r. Delete and recreate the '
+                    'tenant to change its image.'
+                    % (schema_name, existing.image or '<platform default>'))})
+            effective_image = existing.image or ''
+            resolved_image = existing.image_resolved or ''
+        else:
+            effective_image = validated_data.get('image') or ''
+            resolved_image = ''
+
+        verdict = None
+        if effective_image and not resolved_image:
+            # Scanned once per image. A redeploy of an already-admitted image
+            # does NOT rescan: image_resolved pins it to an immutable digest, so
+            # the bytes cannot have changed. What CAN change is the CVE database,
+            # and that is the honest limit recorded on Tenant.image_scanned_at —
+            # a re-scan story, not something to bolt onto every redeploy where
+            # it would make deploys fail for reasons unrelated to the deploy.
+            verdict = self._run_image_gate(effective_image)
+            resolved_image = verdict['resolved']
 
         if existing:
             # ---- REDEPLOY: update this tenant's site, then re-provision ----
@@ -121,13 +197,11 @@ class TenantSerializer(serializers.ModelSerializer):
             # redeploy that tries to CHANGE the image is a 400; one that repeats
             # the current value is a no-op, because an idempotent redeploy of an
             # unchanged payload must keep working.
-            requested_image = validated_data.pop('image', None)
-            if requested_image and requested_image != existing.image:
-                raise serializers.ValidationError({'image': (
-                    'Image is create-only and cannot be changed on redeploy. '
-                    'Tenant %r is currently on %r. Delete and recreate the '
-                    'tenant to change its image.'
-                    % (schema_name, existing.image or '<platform default>'))})
+            #
+            # B3: that check and the pop() moved ABOVE, so it runs before the
+            # image gate — there is no point scanning an image that is about to
+            # be refused for being a change. This branch keeps the rest of the
+            # redeploy behaviour unchanged.
             for field in ('name', 'admin_email', 'theme_color', 'logo', 'country', 'site_html'):
                 if field in validated_data:
                     setattr(existing, field, validated_data[field])
@@ -160,16 +234,32 @@ class TenantSerializer(serializers.ModelSerializer):
                     email=validated_data.get('admin_email', ''),
                 )
 
+        # B3: record the gate's verdict. Written before provisioning so that if
+        # provisioning fails, the row still shows what was admitted and why —
+        # the evidence is about the decision, not about the deploy succeeding.
+        if verdict is not None:
+            tenant.image_resolved = verdict['resolved']
+            tenant.image_scan_summary = verdict['summary'][:512]
+            tenant.image_scanned_at = timezone.now()
+            tenant.save(update_fields=[
+                'image_resolved', 'image_scan_summary', 'image_scanned_at'])
+
         # Real Kubernetes provisioning (namespace, pods, svc, hpa, ingress).
         # Idempotent: refreshes the ConfigMap and rolls pods when HTML changes.
         #
-        # tenant.image is read from the ROW, never from validated_data, so the
-        # redeploy path above cannot smuggle a new image past the create-only
-        # rule. Empty string -> the provisioner falls back to TENANT_IMAGE.
+        # B3: the DIGEST-PINNED reference is what gets deployed, not the tag the
+        # tenant typed. That is what makes the scan mean anything — a floating
+        # tag can resolve to different bytes between the scan and the pull, so
+        # deploying the tag would leave the verdict describing an image that is
+        # not the one running. `image_resolved` is exactly what Trivy read.
+        #
+        # It is read from the ROW, never from validated_data, so the redeploy
+        # path above cannot smuggle a new image past the create-only rule. Empty
+        # -> the provisioner falls back to the digest-pinned TENANT_IMAGE.
         provision_tenant_namespace(
             schema_name,
             site_html=tenant.site_html or "",
-            image=tenant.image or None,
+            image=(tenant.image_resolved or None),
         )
         tenant.status = "active"
         tenant.save(update_fields=["status"])

@@ -127,9 +127,23 @@ SRC_SVC="${IPS[0]}"
 
 hr; echo "[3] SETTLED-POD CROSS-TENANT PROBE (source: ${SRC_NS})"
 cleanup; sleep 2
-kubectl run "$POD" -n "$SRC_NS" --restart=Never --image=curlimages/curl --overrides='
+# B3: the image is DIGEST-PINNED because the container contract now includes
+# require-digest-pinned-image, and this pod is created INSIDE a tenant namespace
+# so the contract applies to it exactly as to a tenant's own pods. A floating
+# tag here would be refused at admission and this probe — the only check that
+# can see an isolation failure — would stop running.
+#
+# Deliberately NOT solved by exempting the namespace: an exemption would be a
+# permanent hole in the thing the contract protects, and it would mean the probe
+# ran under different rules than the workload it is probing.
+#
+# Digest resolved and scanned 2026-08-19: 0 CRITICAL, 1 fixable HIGH (which does
+# not block — see backend/tenants/image_scan.py for the calibration). Re-resolve
+# with:  docker buildx imagetools inspect curlimages/curl:latest
+CURL_IMAGE="curlimages/curl@sha256:7c12af72ceb38b7432ab85e1a265cff6ae58e06f95539d539b654f2cfa64bb13"
+kubectl run "$POD" -n "$SRC_NS" --restart=Never --image="$CURL_IMAGE" --overrides='
 {"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":100},
- "containers":[{"name":"probe","image":"curlimages/curl",
+ "containers":[{"name":"probe","image":"'"$CURL_IMAGE"'",
   "command":["sleep","300"],
   "securityContext":{"allowPrivilegeEscalation":false,
                      "capabilities":{"drop":["ALL"]}},

@@ -1,0 +1,25 @@
+# Daily refresh of the Trivy vulnerability DB.
+#
+# Trivy's own DB cadence is 24h (db/metadata.json NextUpdate), so this matches
+# it rather than inventing a schedule.
+#
+# Persistent=true is load-bearing on this node, not boilerplate. This is a
+# laptop that is power-keyed off by hand most days — CLAUDE.md records 4 boots
+# in one day and 53.6% measured availability. Without catch-up the timer would
+# simply miss its window on every day the machine was off at 03:00, the DB would
+# expire, and the scan gate would start refusing tenant creates. The backup
+# timer has already been observed doing exactly this catch-up after a 7-hour
+# outage (2026-08-04, fired 13 min after boot).
+
+[Unit]
+Description=Daily NEXUS Trivy vulnerability DB refresh
+Documentation=file:///home/orcab/nexus/nexus-ops/trivy-db-refresh.sh
+
+[Timer]
+OnCalendar=*-*-* 03:20:00
+RandomizedDelaySec=20m
+Persistent=true
+Unit=nexus-trivy-db-refresh.service
+
+[Install]
+WantedBy=timers.target

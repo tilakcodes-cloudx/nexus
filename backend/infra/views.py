@@ -194,7 +194,16 @@ def surge(request):
                                   "securityContext": {"runAsNonRoot": True,
                                                       "runAsUser": 65534},
                                   "containers": [{
-                "name": "load", "image": "busybox:1.36",
+                # B3 digest-pinned. The contract now also requires
+                # require-digest-pinned-image, and `busybox:1.36` is a tag — so
+                # this Job's pods would have been refused at admission while the
+                # Job object itself applied cleanly, and the endpoint would have
+                # reported a surge that generated nothing. That is the SAME
+                # failure the ResourceQuota comment below describes, which is
+                # why it is fixed here rather than by exempting the namespace.
+                # Digest resolved and scanned 2026-08-19: 0 CRITICAL, 0 HIGH.
+                "name": "load",
+                "image": "busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662",
                 # Kyverno enforces the tenant container contract in this
                 # namespace (nexus-ops/kyverno-tenant-baseline.yaml). These load
                 # pods are created INSIDE a tenant namespace, so the contract

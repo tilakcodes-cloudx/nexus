@@ -34,4 +34,46 @@ spec:
         allowPrivilegeEscalation: true # violates disallow-privilege-escalation
         # no capabilities.drop         -> violates require-drop-all-capabilities
       # no resources.limits            -> violates require-resource-limits
+      # `busybox:1.36` is a TAG        -> violates require-digest-pinned-image
   # no spec.securityContext.runAsNonRoot -> violates require-run-as-non-root
+---
+# THE SECOND CONTROL — B3's digest rule ON ITS OWN.
+#
+# The pod above violates all eight rules at once, which proves the gate says no
+# but NOT which rule said it. This one is fully compliant with the other seven
+# and fails on exactly one thing: a floating tag instead of a digest. If
+# require-digest-pinned-image is ever dropped, weakened or mistyped, THIS is the
+# pod that starts being admitted while the one above keeps failing for six other
+# reasons and hides it.
+#
+#   kubectl apply --dry-run=server -f nexus-ops/kyverno-violation-control.yaml
+#
+#   EXPECTED: denied, naming require-digest-pinned-image and nothing else.
+#   IF IT IS ADMITTED, the digest invariant is off and the image scan gate's
+#   verdict no longer describes what actually runs. See B1 §5 and B3.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: unpinned-image-control
+  namespace: tenant-tilak
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10101
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: unpinned
+      # The ONLY violation: a tag, not a digest. Everything else below is
+      # deliberately contract-compliant.
+      image: nginxinc/nginx-unprivileged:alpine
+      command: ["sleep", "60"]
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: {cpu: "10m", memory: "16Mi"}
+        limits: {cpu: "100m", memory: "32Mi"}

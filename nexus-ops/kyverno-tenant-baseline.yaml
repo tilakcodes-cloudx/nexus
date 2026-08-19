@@ -226,3 +226,64 @@ spec:
                   limits:
                     cpu: "?*"
                     memory: "?*"
+
+    # ---------------------------------------------------------------- 8 ------
+    # B3. THIS RULE DOES NOT SCAN ANYTHING, AND THAT IS THE POINT.
+    #
+    # The scan lives in backend/tenants/image_scan.py and runs synchronously in
+    # the Django provisioner, before the Deployment exists. It cannot live here:
+    #   - Kyverno has no scanner. Its rule types are validate / mutate /
+    #     generate / verifyImages / context / imageExtractors, and verifyImages
+    #     checks Cosign/Notary SIGNATURES AND ATTESTATIONS, not vulnerabilities.
+    #   - A scan costs 60s cold and 4-13s warm (measured on this node). The
+    #     webhook timeout is 10s and Kubernetes caps it at 30s.
+    #   - Admission fires on every HPA scale-up, ReplicaSet replacement and
+    #     reboot, so a scan here would gate pod RECOVERY on a network fetch.
+    #
+    # What this rule does instead is enforce, for free, the one property that
+    # makes the scan meaningful: WHAT RUNS IS WHAT WAS SCANNED. The gate
+    # resolves the tenant's tag to the digest Trivy actually read and deploys
+    # that. A floating tag can resolve to different bytes between the scan and
+    # the pull, which would leave the verdict describing an image that is not
+    # the one running. Requiring a digest closes that, and costs a string
+    # comparison rather than a 1.3 GB database.
+    #
+    # SAFE FOR THE LIVE FLEET, verified before enabling rather than assumed: all
+    # 10 pods across all 5 tenants already run
+    # nginxinc/nginx-unprivileged:alpine@sha256:a718212f... because TENANT_IMAGE
+    # has been digest-pinned since the CKV_K8S_43 work. Nothing live is
+    # affected. Re-check with:
+    #   kubectl get pods -A -o jsonpath='{range .items[?(@.metadata.namespace)]}...'
+    #   (or the loop in nexus-ops/test-container-contract.py)
+    #
+    # HONEST LIMIT: digest-pinned is not the same as scanned. This rule proves
+    # the image is immutable, not that this platform ever looked at it — someone
+    # with kubectl can pin a digest the gate never saw. Closing that needs a
+    # scanned-digest allowlist ConfigMap read via Kyverno `context`, which is
+    # deliberately out of B3's scope: it adds a GC and lifecycle burden, and on
+    # a single node anyone with kubectl can disable Kyverno outright anyway. The
+    # threat model this addresses is the tenant coming through the API.
+    - name: require-digest-pinned-image
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: ["tenant-*"]
+      validate:
+        failureAction: Enforce
+        message: >-
+          NEXUS container contract [require-digest-pinned-image]: every
+          container image in a tenant namespace must be pinned by digest
+          (name@sha256:...), not by a floating tag. A tag can resolve to
+          different bytes than the ones the image scan gate examined, which
+          would make the scan verdict describe an image that is not the one
+          running. Tenant images are pinned automatically by the provisioner
+          after scanning — see backend/tenants/image_scan.py.
+        pattern:
+          spec:
+            containers:
+              - image: "*@sha256:*"
+            =(initContainers):
+              - image: "*@sha256:*"
+            =(ephemeralContainers):
+              - image: "*@sha256:*"

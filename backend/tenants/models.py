@@ -42,7 +42,40 @@ class Tenant(TenantMixin):
     # not required to be digest-pinned, and not signature-checked. Those are
     # admission-control decisions and belong in the controller, not in a model
     # field. See validate_image() in serializers.py.
+    #
+    # B3 UPDATE: the gate now lives in tenants/image_scan.py and runs in
+    # TenantSerializer.create(). This field still holds WHAT THE TENANT TYPED,
+    # deliberately — see image_resolved below.
     image = models.CharField(max_length=512, blank=True, default="")
+
+    # ---- B3: the image scan gate's record of what it admitted ----------------
+    # The digest-pinned reference actually deployed — the exact bytes Trivy
+    # scanned, from its Metadata.RepoDigests.
+    #
+    # WHY THIS IS A SEPARATE FIELD RATHER THAN REWRITING `image` IN PLACE:
+    # `image` is create-only, and the redeploy guard in serializers.create()
+    # compares a resubmitted image against it. Overwriting it with the pinned
+    # form would make an ordinary idempotent redeploy — the tenant resubmitting
+    # the same tag they originally typed — start failing with "currently on
+    # nginx@sha256:...". The request of record and the artefact of record are
+    # two different facts and they get two different columns.
+    #
+    # Empty means "no custom image", i.e. the platform default is in use and
+    # nothing needed scanning.
+    image_resolved = models.CharField(max_length=512, blank=True, default="")
+    # When the gate last returned a verdict for this tenant, and what it said.
+    # Stored because a gate that discards its evidence cannot explain itself
+    # later: this is what lets anyone check WHY an image was admitted without
+    # re-running a scan against a DB that has since moved on.
+    #
+    # HONEST LIMIT, worth knowing before trusting this: the scan happens ONCE,
+    # at create. The digest makes the image immutable, so what runs cannot
+    # change — but a CVE published tomorrow against an already-admitted image is
+    # NOT caught, and this timestamp is how you can tell how stale the verdict
+    # is. Periodic re-scanning is deferred, not solved.
+    image_scanned_at = models.DateTimeField(null=True, blank=True)
+    image_scan_summary = models.CharField(max_length=512, blank=True, default="")
+
     created_on = models.DateField(auto_now_add=True)
 
     auto_create_schema = True  # this is the line that makes provisioning "real"
