@@ -499,9 +499,12 @@ described a single-tenant platform for twelve days while four tenants were creat
     `/api/security/status` no longer returns `ok:true` with null counts over a permission
     error. Both fixes ship with tests proven able to FAIL: 43 checks / 12 failures against
     the old script, and 40 checks / 24 failures against the old view.
-  - **⚠ THE DRIFT DETECTOR IS REPORTING DRIFT, CORRECTLY, AND IT IS OUTSTANDING.** Four
-    tenants are `untracked_by_terraform` and `missing_from_cost_allowlist`. See the entry
-    under Known issues — this is the single most important open item on the platform now.
+  - **THE DRIFT DETECTOR REPORTED DRIFT, CORRECTLY, AND IT IS NOW HALF RECONCILED.** All
+    four tenants were `untracked_by_terraform` AND `missing_from_cost_allowlist`. **The
+    Terraform half is CLOSED (cf31b8d)** — imported, plan clean, isolation re-probed after
+    the relabel. **The cost-allowlist half is STILL OPEN**, so `/cost` is aggregating one
+    tenant out of five and drift stays non-clean until `REAL_TENANTS` is fixed. See the
+    first entry under Known issues.
   - No code was changed by the tenant growth. Every mechanism below — hardening, the
     detached Service patch, backups, drift detection, CI gates — is as it was.
 
@@ -929,11 +932,12 @@ someone reconciles it — intended pressure, but it will nag.
 **NEXT — item 0 is DONE; item 1 is new and is now the highest-leverage thing outstanding.**
   0. ~~Fix `nexus-ops/probe-isolation.sh`.~~ **DONE 2026-08-19, commit 61f44c0**, with a
      43-check regression test proven to fail against the old script. Top of file.
-  1. **RECONCILE THE FOUR UNTRACKED TENANTS** — `terraform import` their netpol+quota and
-     add them to `REAL_TENANTS`. Full write-up as the first entry under Known issues. This
-     is the highest-leverage item now for the same reason the probe fix was before it: the
-     platform is currently telling itself a number (`/cost`) and a state (`terraform plan`
-     CLEAN) that describe one fifth of what is actually running.
+  1. **HALF DONE.** ~~Terraform import of the four untracked tenants~~ — **DONE
+     2026-08-19, commit cf31b8d**: all four imported, plan clean at exit 0, isolation
+     re-probed after the relabel. **STILL OPEN: `REAL_TENANTS = ['tilak']` in
+     `backend/infra/views.py:381`**, so `/cost` still describes one fifth of what is
+     running. One-line edit, but it needs `sudo systemctl restart nexus-backend` run by a
+     human to take effect in the running process. Write-up under Known issues.
   2. **Re-probe isolation in the REVERSE direction and on direct pod IPs**, matching the
      2026-08-07 method at the new roster. Cheap now that four counterparties exist, and it
      is the gap between today's evidence and the strongest evidence this project has.
@@ -1322,13 +1326,21 @@ For now: keep both, patch to parity when needed. Any manual kubectl delete can r
 Terraform state — reconcile when it happens.
 
 ## Known issues — scheduled work (do NOT fix mid-sprint; slotted into phases)
-- **⚠ OPEN AND CURRENT (2026-08-19) — FOUR TENANTS ARE UNTRACKED BY TERRAFORM AND MISSING
-  FROM THE COST ALLOWLIST. The drift detector caught it; nobody had looked.**
-  Live verdict from `/api/infra/drift`:
+- **PARTLY RESOLVED 2026-08-19 — the Terraform half is CLOSED (commit cf31b8d), the cost
+  allowlist half is STILL OPEN.** Four tenants were untracked by Terraform AND missing from
+  the cost allowlist; the drift detector caught both and nobody had looked.
+  **Terraform: DONE.** All four imported, `terraform plan` back to "No changes" at exit 0,
+  `untracked_by_terraform: []`. Details at the end of this entry.
+  **Cost allowlist: NOT DONE.** `REAL_TENANTS = ['tilak']` at `backend/infra/views.py:381`
+  is unchanged, so `/cost` still aggregates ONE tenant out of five and every figure it
+  renders is understated. `missing_from_cost_allowlist` still lists all four. **Fixing it
+  is a one-line edit plus `sudo systemctl restart nexus-backend` — the restart is required
+  and must be run by a human (the backend has no `--reload`; see Recently completed).**
+  Live verdict from `/api/infra/drift` as this was found:
 
       signal1 (three-way diff): DRIFT
-        untracked_by_terraform:      ['dinesh', 'paveen', 'pratap', 'vinay']
-        missing_from_cost_allowlist: ['dinesh', 'paveen', 'pratap', 'vinay']
+        untracked_by_terraform:      ['dinesh', 'paveen', 'pratap', 'vinay']   <- NOW []
+        missing_from_cost_allowlist: ['dinesh', 'paveen', 'pratap', 'vinay']   <- STILL OPEN
         phantom_in_terraform: []   django_without_namespace: []
       signal2 (terraform plan): CLEAN (exit=0) "No changes."
       ok: true      <- the ANSWER is trustworthy; the VERDICT is DRIFT
@@ -1356,15 +1368,37 @@ Terraform state — reconcile when it happens.
        Note H13 is working as designed here — the allowlist is failing SAFE (undercounting
        known tenants) rather than the prefix-match failure mode it was built to prevent
        (folding dead namespaces in and overcounting). But it is still wrong.
-  **The fix is the documented two-place manual step, unchanged:** add each tenant to
-  `isolation_only_tenants` in `terraform.tfvars` **plus a `terraform import` of its
-  NetworkPolicy and ResourceQuota** (they already exist — an import, never an apply that
-  creates), and add all four to `REAL_TENANTS`. Per hard rule #3 use the saved-plan form
-  and expect `0 to add`; anything else means the import did not take. `helpinghearts` on
-  2026-08-03 is the worked precedent, including the relabel that follows.
-  **Do NOT let a UI delete happen to a codified tenant in the meantime** — that strands
-  phantoms, as `umbrella` did. Right now only `tilak` is exposed to that; after the import,
-  all five are.
+  **HOW THE TERRAFORM HALF WAS DONE (2026-08-19, cf31b8d) — this is the worked recipe for
+  the next UI-created tenant, and it is now a two-tenant-class precedent with
+  `helpinghearts`:**
+    1. **Measure the live objects FIRST, before writing tfvars.** The quota spec is
+       computed from `max_replicas`, so a wrong value there makes the follow-up plan
+       *resize a live tenant*. All four measured byte-identical to `tilak` and matched the
+       module's arithmetic at `max_replicas = 10` exactly (500m / 640Mi / 2 / 2560Mi / 15).
+       The netpol specs were diffed against `tilak`'s too — identical modulo namespace,
+       Traefik exception in ONE `from{}` block, `podSelector` already `{}`.
+    2. **`terraform plan` BEFORE importing, to see the hazard.** It read `8 to add` — an
+       apply at that moment would have tried to CREATE eight already-existing objects and
+       collided on all of them. That is what the import prevents.
+    3. **Import, then plan again and require `0 to add`.** Anything else means the import
+       did not take. It read `0 to add, 8 to change, 0 to destroy`.
+    4. **Review the plan as JSON, never as prose** — `terraform show -json` walked
+       leaf-by-leaf. 24 changed leaves, ALL under `.metadata[0].labels`, actions
+       update/no-op, `replace_paths` empty, `tilak` a clean no-op. **Zero `spec` changes**,
+       which is cleaner than helpinghearts (that one also moved `pod_selector: null -> {}`
+       inside `spec`). Then apply from the SAVED plan per hard rule #3.
+    5. **Re-probe isolation afterwards.** Writing to a live NetworkPolicy is exactly the
+       case where Terraform's state agreeing with itself proves nothing about behaviour.
+       Post-apply: ENFORCED, 4/4 `rc=7`, control 200 — and the control is the load-bearing
+       part, because a broken `podSelector` strangles the tenant's own pod-to-pod traffic
+       while the site still serves 200 through Traefik.
+  **The `provisioned-by: django` provenance is now gone from all five** — object labels no
+  longer show which path created a tenant. Same deliberate trade as helpinghearts; use git
+  and this file instead.
+  **A UI DELETE OF ANY TENANT NOW STRANDS PHANTOMS.** Before this import only `tilak` was
+  exposed; **all five are now codified**, so deleting any of them through the UI leaves two
+  phantom resources in Terraform state exactly as `umbrella` did. Check `terraform plan`
+  after any UI delete.
   **H3 capacity, recomputed:** five tenants x 0.5 vCPU at HPA max = **2.5 of 4.0 vCPU
   (62.5%)**. Real headroom, but the ceiling is unchanged — **the 9th tenant oversubscribes
   the node and nothing in the provisioning path consults H3.** Four tenants of margin left.
