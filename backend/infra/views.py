@@ -374,11 +374,35 @@ PROM_URL = os.environ.get('NEXUS_PROM_URL', 'http://10.43.187.234:9090')
 # ---------------------------------------------------------------------------
 # 2026-08-05: seven tenants (ssmrv, demo2, chaitanya, testing, jb, rahul,
 # helpinghearts) were torn down in full — namespace, Postgres schema, Django
-# rows and Terraform state/declaration. Only tilak remains. Their Prometheus
-# series outlive the namespaces for the 1-week retention, which is exactly the
-# reason this list is an explicit allowlist and not a `tenant-` prefix match:
-# leaving them here would bill seven dead tenants for another week.
-REAL_TENANTS = ['tilak']
+# rows and Terraform state/declaration. Their Prometheus series outlive the
+# namespaces for the 1-week retention, which is exactly the reason this list is
+# an explicit allowlist and not a `tenant-` prefix match: leaving them here
+# would bill seven dead tenants for another week.
+#
+# 2026-08-19: FOUR TENANTS WERE ADDED HERE LATE, AND THE DELAY IS THE LESSON.
+# pratap, dinesh, paveen and vinay were created through the UI between roughly
+# 2026-08-09 and 2026-08-13. This list stayed at ['tilak'] the whole time, so
+# /cost aggregated ONE tenant out of five and understated every figure it
+# rendered — for up to ten days, while reporting ok:true.
+#
+# Note WHICH WAY that failed, because it is the opposite of the failure the
+# allowlist was built to prevent. A `tenant-` prefix match over-counts: it folds
+# dead namespaces whose series outlive them into every aggregate. An allowlist
+# UNDER-counts when someone forgets to edit it. H13 chose the second failure
+# deliberately — undercounting known tenants is recoverable and visible, while
+# silently billing dead ones is neither — but "fails safe" is not "fails
+# quietly", and this one was quiet for ten days.
+#
+# It was NOT actually silent, and that distinction matters: the drift detector's
+# signal 1 reported `missing_from_cost_allowlist` for all four the entire time.
+# Nobody read it. The check worked; the habit of reading it did not.
+#
+# ADDING A TENANT IS STILL A MANUAL EDIT IN TWO PLACES — here, and
+# `isolation_only_tenants` in terraform/terraform.tfvars (plus a
+# `terraform import`). Both are caught by drift signal 1 if forgotten. Verify
+# against the cluster, never against this file:
+#     kubectl get ns | grep tenant-
+REAL_TENANTS = ['tilak', 'pratap', 'dinesh', 'paveen', 'vinay']
 # torn down; metrics outlive the namespace. umbrella was deleted 2026-08-03
 # through the UI's type-to-confirm delete flow — a clean teardown (namespace,
 # Django row and Postgres schema all gone), unlike the older demo tenants that
@@ -609,20 +633,59 @@ def cost_report(request):
     per_pod_cpu_m = (decl_cpu_m / sum(d['replicas'] for d in declared.values())
                      if declared else 0)
     ceiling_cpu_cores = per_pod_cpu_m * hpa_max * n / 1000.0
+    pct_of_node = round(ceiling_cpu_cores / node_cpu_cores * 100, 0) if node_cpu_cores else None
+    max_tenants = (int(node_cpu_cores / (per_pod_cpu_m * hpa_max / 1000.0))
+                   if node_cpu_cores and per_pod_cpu_m else None)
+
+    # H3's finding is COMPUTED from the numbers beside it, never asserted in prose.
+    #
+    # It used to read "At HPA max the eight tenants declare exactly 100% of this
+    # node's CPU". That was measured and true when written on 2026-08-03 at eight
+    # tenants — and it went on rendering unchanged at one tenant and at five,
+    # directly beside a `pct_of_node` of 12.0 and then 62.0 that contradicted it.
+    # A sentence that does not read its own numbers is a hardcoded claim wearing a
+    # measurement's clothes, which is the exact pattern H1-H13 exist to prevent.
+    #
+    # It also said "every projection past ~%d tenants" % n, where n is the CURRENT
+    # tenant count. The bound is max_tenants_at_ceiling, not the population — at
+    # five tenants it claimed the ceiling was five when the node is full at eight.
+    if pct_of_node is None:
+        finding = (
+            'Node CPU capacity could not be read (kubectl failed), so the reservation '
+            'ceiling is UNKNOWN. At HPA max these %d tenant(s) declare %.1f cores; '
+            'what share of this node that is cannot be computed right now.'
+            % (n, ceiling_cpu_cores)
+        )
+    elif max_tenants is None:
+        finding = (
+            'At HPA max these %d tenant(s) declare %.1f of this node\'s %.1f cores '
+            '(%d%%). No per-pod CPU request is declared, so the maximum tenant count '
+            'this node can carry is not computable.'
+            % (n, ceiling_cpu_cores, node_cpu_cores, pct_of_node)
+        )
+    else:
+        finding = (
+            'At HPA max these %d tenant(s) declare %.1f of this node\'s %.1f cores '
+            '(%d%%). The node is FULL at %d tenants — every projection past that is '
+            'bounded by this ceiling, not by measured idle usage.'
+            % (n, ceiling_cpu_cores, node_cpu_cores, pct_of_node, max_tenants)
+        )
+        # The autoscaling warning is the original H3 finding and it is still exactly
+        # right — but only when the ceiling is actually reached. Printing it at 62%
+        # would be crying wolf; suppressing it at 100% would be the silence H3 was
+        # written to break.
+        if pct_of_node >= 100:
+            finding += (' NEXUS cannot currently honour its own autoscaling promise '
+                        'for all tenants at once.')
+
     ceiling = {
         'hpa_max_replicas': hpa_max,
         'cpu_cores_required_at_hpa_max': round(ceiling_cpu_cores, 2),
         'node_cpu_cores': node_cpu_cores,
         'node_mem_mib': round(node_mem_mib) if node_mem_mib else None,
-        'pct_of_node': round(ceiling_cpu_cores / node_cpu_cores * 100, 0) if node_cpu_cores else None,
-        'max_tenants_at_ceiling': int(node_cpu_cores / (per_pod_cpu_m * hpa_max / 1000.0))
-                                  if node_cpu_cores and per_pod_cpu_m else None,
-        'finding': (
-            'At HPA max the eight tenants declare exactly 100%% of this node\'s CPU. '
-            'NEXUS cannot currently honour its own autoscaling promise for all tenants '
-            'at once. Every projection past ~%d tenants is bounded by this, not by '
-            'measured idle usage.' % n
-        ),
+        'pct_of_node': pct_of_node,
+        'max_tenants_at_ceiling': max_tenants,
+        'finding': finding,
     }
 
     # ---- Models ----------------------------------------------------------
@@ -744,13 +807,17 @@ def cost_report(request):
         'spread_x': round(max(totals) / min(totals), 1),
         'low_inr': round(min(totals) * fx),
         'high_inr': round(max(totals) * fx),
+        # "Same eight tenants" was hardcoded here and survived the teardown to one
+        # tenant and the regrowth to five, rendering "eight" beside a live count of
+        # 1 and then 5. CLAUDE.md had it logged as a known stale string for twelve
+        # days. The tenant count is right there in `n` — read it.
         'driver': (
             'The spread is not measurement error — it is one modelling choice. '
             'Model A prices bare VMs against measured usage and skips the '
             'Kubernetes control plane entirely; Model B prices Fargate tasks '
-            'against declared reservations and adds $%.2f/mo of EKS. Same eight '
-            'tenants, same month, %sx apart.'
-            % (eks_mo, round(max(totals) / min(totals), 1))
+            'against declared reservations and adds $%.2f/mo of EKS. Same %d '
+            'tenant(s), same month, %sx apart.'
+            % (eks_mo, n, round(max(totals) / min(totals), 1))
         ),
     }
 
