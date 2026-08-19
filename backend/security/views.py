@@ -1,10 +1,13 @@
 import os
+import shutil
 import subprocess
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 SCRIPT = os.path.expanduser('~/nexus/security/simulate_attack.sh')
+JAIL = 'nexus-honeypot'
+FAIL2BAN_SOCK = '/var/run/fail2ban/fail2ban.sock'
 
 
 @api_view(['POST'])
@@ -27,21 +30,91 @@ def simulate_attack(request):
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def status(request):
-    """Best-effort fail2ban status for the honeypot jail (banned count)."""
-    banned = None
-    total = None
+    """fail2ban ban counts for the honeypot jail.
+
+    THIS USED TO LIE, AND IT LIED EVERY SINGLE TIME. The previous version was:
+
+        try:
+            r = subprocess.run(['fail2ban-client', 'status', 'nexus-honeypot'], ...)
+            if r.returncode == 0:
+                ...parse...
+        except Exception:
+            pass
+        return Response({'ok': True, 'currently_banned': banned, ...})
+
+    Two silent-failure paths, both returning ok:True with nulls:
+      1. a bare `except Exception: pass` swallowing anything raised, and
+      2. `if r.returncode == 0` quietly skipping the parse on a non-zero exit.
+
+    Path 2 fired on EVERY call. `fail2ban-client` talks to
+    /var/run/fail2ban/fail2ban.sock, which is srwx------ root:root, and this
+    process runs as an unprivileged user — so it exits non-zero with
+    "Permission denied to socket ... (you must be root)". This endpoint has
+    therefore never once returned a real number, while reporting ok:True.
+    Hard rule #2: a check that cannot fail proves nothing, and one that reports
+    success over a permission error is worse than absent.
+
+    Now: ok reflects whether the ANSWER IS KNOWN, and the real reason is
+    returned when it is not. Same convention as the drift and posture
+    endpoints. Callers must not read `currently_banned: null` as zero.
+    """
+    payload = {
+        'jail': JAIL,
+        'currently_banned': None,
+        'total_banned': None,
+        'privileged_gap': (
+            'fail2ban-client requires root (%s is srwx------ root:root) and this '
+            'process is unprivileged, so exact ban counts are not obtainable here. '
+            'The unprivileged evidence that IS available — recent Ban/Found events '
+            'from the readable log — is in /api/security/posture.' % FAIL2BAN_SOCK
+        ),
+    }
+
+    if not shutil.which('fail2ban-client'):
+        return Response({**payload, 'ok': False,
+                         'error': 'fail2ban-client is not installed or not on PATH'})
+
     try:
-        r = subprocess.run(['fail2ban-client', 'status', 'nexus-honeypot'],
+        r = subprocess.run(['fail2ban-client', 'status', JAIL],
                            capture_output=True, text=True, timeout=8)
-        if r.returncode == 0:
-            for line in r.stdout.splitlines():
-                if 'Currently banned' in line:
-                    banned = int(line.split(':')[-1].strip())
-                if 'Total banned' in line:
-                    total = int(line.split(':')[-1].strip())
-    except Exception:
-        pass
-    return Response({'ok': True, 'currently_banned': banned, 'total_banned': total})
+    except subprocess.TimeoutExpired:
+        return Response({**payload, 'ok': False,
+                         'error': 'fail2ban-client timed out after 8s'})
+    except Exception as e:
+        # Narrowed from a bare `except: pass`. It still catches broadly, because
+        # subprocess can raise several unrelated OSErrors — but it REPORTS.
+        return Response({**payload, 'ok': False,
+                         'error': 'fail2ban-client failed: %s: %s' % (type(e).__name__, e)})
+
+    if r.returncode != 0:
+        # THE PATH THAT ALWAYS FIRES. Previously a silent skip.
+        return Response({**payload, 'ok': False,
+                         'error': 'fail2ban-client exited %d: %s'
+                                  % (r.returncode,
+                                     (r.stderr or r.stdout or '').strip()[:300] or 'no output')})
+
+    banned = total = None
+    for line in r.stdout.splitlines():
+        try:
+            if 'Currently banned' in line:
+                banned = int(line.split(':')[-1].strip())
+            elif 'Total banned' in line:
+                total = int(line.split(':')[-1].strip())
+        except ValueError:
+            # Parsed the right line and it was not a number — say so rather
+            # than leaving None, which would be indistinguishable from "the
+            # command never ran".
+            return Response({**payload, 'ok': False,
+                             'error': 'unparseable fail2ban-client output: %r' % line.strip()})
+
+    if banned is None and total is None:
+        return Response({**payload, 'ok': False,
+                         'error': 'fail2ban-client succeeded but reported neither '
+                                  '"Currently banned" nor "Total banned" for jail %r' % JAIL})
+
+    return Response({**payload, 'ok': True,
+                     'currently_banned': banned, 'total_banned': total,
+                     'privileged_gap': None})
 
 
 @api_view(['GET'])
