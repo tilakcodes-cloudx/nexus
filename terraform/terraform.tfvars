@@ -72,4 +72,44 @@ isolation_only_tenants = {
     max_replicas = 10
   }
 
+  # ---------------------------------------------------------------------------
+  # Imported 2026-08-19. All four were created through the platform UI between
+  # roughly 2026-08-09 and 2026-08-13 and ran untracked by Terraform for up to
+  # ten days — invisible to `terraform plan`, which compares CONFIGURED
+  # resources to reality and so cannot see a tenant that is in no map at all.
+  # The drift detector's signal 1 is what found them.
+  #
+  # Their NetworkPolicy and ResourceQuota ALREADY EXIST, emitted by the Django
+  # provisioner. These entries are IMPORT TARGETS, not creation requests — each
+  # was `terraform import`ed, never applied into being. Verified before the
+  # import rather than after:
+  #   - all four quota specs are byte-identical to tilak's and match this
+  #     module's arithmetic at max_replicas = 10 exactly
+  #     (500m / 640Mi / 2 / 2560Mi / 15 pods), so nothing is resized;
+  #   - all four netpol specs are byte-identical to tilak's modulo namespace,
+  #     including the Traefik exception's SINGLE from{} block (AND, not OR) and
+  #     an already-normalised `podSelector: {}`.
+  # The only post-import diff is provenance labels — see the relabel note in
+  # CLAUDE.md under Known issues, and the helpinghearts precedent.
+  # ---------------------------------------------------------------------------
+  pratap = {
+    display_name = "pratap"
+    max_replicas = 10
+  }
+
+  dinesh = {
+    display_name = "dinesh"
+    max_replicas = 10
+  }
+
+  paveen = {
+    display_name = "paveen"
+    max_replicas = 10
+  }
+
+  vinay = {
+    display_name = "vinay"
+    max_replicas = 10
+  }
+
 }
