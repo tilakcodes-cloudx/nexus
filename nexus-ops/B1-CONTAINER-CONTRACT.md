@@ -255,10 +255,33 @@ partition — the webhook config survives) and **not** against orderly shutdown
 
 **Practical consequence: there is a window at every boot** — this node is
 power-keyed off roughly daily — between the API server accepting pods and
-Kyverno registering its webhook, during which a tenant pod could be admitted
-unchecked. In practice the pods created in that window come from NEXUS's own
-hardened Deployment templates and would pass anyway; the exposure is a
-non-compliant workload created during those seconds.
+Kyverno registering its webhook, during which a pod created in a tenant
+namespace is admitted unchecked.
+
+**The window has NOT been measured yet, and this section will not carry a
+number until it has.** Kyverno was installed at 14:59 UTC on 2026-08-19, about
+three hours into the boot that began at 11:59; that boot is still running as of
+this writing, so there has been no Kyverno-era reboot and the gap has never had
+an opportunity to occur. Any figure here today would be an estimate wearing a
+measurement's clothes, which is the failure this whole section documents.
+
+`nexus-ops/measure-kyverno-boot-window.sh` captures it on the next natural
+reboot. Run it once afterwards; it reads timestamps already recorded, so it is
+correct whenever it runs during that boot. It **refuses** rather than reporting
+when the measurement would be invalid — exit 2 if Kyverno was installed after
+the boot (which is what it returns today), exit 3 if the webhook is absent right
+now, exit 1 if either endpoint cannot be established.
+
+**The exposure is narrower than "a window exists" suggests, and this part IS
+measured.** Admission happens only on CREATE, and a reboot does not re-create
+pod objects — the kubelet restarts containers inside pods that already exist in
+the datastore. Verified 2026-08-19: every one of the ten tenant pods predated
+the running boot, `tilak`'s by fourteen days and several reboots. So **the
+existing fleet is never re-admitted and is not exposed by this window at all.**
+What is exposed is anything genuinely created during it: a UI-provisioned
+tenant, a ReplicaSet replacing a lost pod, an HPA scale-up, a surge Job. The
+measurement script counts exactly those and names them, and reports zero as
+"nothing was created then" rather than as "the gap is harmless".
 
 **Not mitigated.** `autoUpdateWebhooks: false` would make the webhook
 persistent and close the gap, at the cost of tenant pods being unable to start
