@@ -1126,6 +1126,46 @@ resources exactly this way.**
 8. **ConfigMaps: 1MiB limit, mount read-only.** Can't hold large files or accept writes.
 
 ## Known gotchas
+- **⚠ DELETING ANY TENANT THROUGH THE UI NOW STRANDS PHANTOM TERRAFORM RESOURCES. THIS
+  CHANGED ON 2026-08-19 AND IT APPLIES TO ALL FIVE TENANTS, NOT JUST `tilak`.**
+  Before that date only `tilak` was codified, so a UI delete of any other tenant was
+  harmless to Terraform. The import (commit cf31b8d) brought `pratap`, `dinesh`, `paveen`
+  and `vinay` into state as well, so **every live tenant is now exposed to this.**
+  **The delete flow knows nothing about Terraform** — it removes the namespace, the Django
+  row and the Postgres schema, and stops there. What is left behind is two orphaned
+  resources per tenant:
+
+      kubernetes_network_policy.tenant_isolation_only["<t>"]
+      kubernetes_resource_quota.tenant_isolation_only["<t>"]
+
+  **The signature is `terraform plan` flipping to `2 to add` against a namespace that no
+  longer exists** — Terraform still has the declaration, reality no longer has the object,
+  so it offers to create it. **Applying that would fail or, worse, recreate isolation
+  objects in a namespace being torn down.** This is not hypothetical: `umbrella` did
+  exactly this on 2026-08-03 and had to be reconciled by hand the same day.
+  **PREFERRED — clean up BEFORE the delete, in this order:**
+      1. remove the tenant's block from `isolation_only_tenants` in terraform/terraform.tfvars
+      2. terraform state rm 'kubernetes_network_policy.tenant_isolation_only["<t>"]'
+         terraform state rm 'kubernetes_resource_quota.tenant_isolation_only["<t>"]'
+      3. remove it from REAL_TENANTS in backend/infra/views.py (+ restart the backend)
+      4. THEN delete through the UI
+      5. terraform plan  -> expect "No changes"
+  **Doing only step 2 is a trap:** `state rm` with the block still in tfvars leaves the
+  declaration intact, so plan immediately reports `2 to add` — the same phantom state by a
+  different route. **Both step 1 and step 2, always.**
+  **If the delete already happened**, the same steps reconcile it after the fact; that is
+  what was done for `umbrella`. Check with `terraform plan` and expect `No changes`.
+  **THERE ARE THREE REGISTRIES, NOT TWO** — Terraform state, terraform.tfvars, and
+  `REAL_TENANTS`. Forgetting the third leaves the cost dashboard billing a dead tenant,
+  which is the H13 over-count failure the allowlist exists to prevent. The drift detector
+  catches all three: `phantom_in_terraform` for the first two and `stale_in_cost_allowlist`
+  for the third. **Read it after any delete** — that is the check, and on 2026-08-19 it was
+  proven that having the signal is not the same as reading it.
+  **`terraform state rm` CANNOT be run by any tooling in this repo** — the drift detector's
+  `TF_ALLOWED_SUBCOMMANDS` is `frozenset({'plan'})` and `state` is an explicitly forbidden
+  token, so this is a deliberate human action by design. See the NO-APPLY GUARANTEE.
+  **The real fix is to teach the delete flow about Terraform**, which is part of the
+  deferred convergence phase and is not built. Until then this is a manual discipline.
 - HPA reverts imperative `kubectl scale`; change minReplicas or deployment spec instead.
 - Terraform-managed replicas conflict with HPA — use lifecycle ignore_changes on replicas.
 - nginx:alpine crashes under non-root; use nginxinc/nginx-unprivileged:alpine if needed.
