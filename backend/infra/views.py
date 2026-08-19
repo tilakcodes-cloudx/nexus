@@ -190,8 +190,22 @@ def surge(request):
         "metadata": {"name": job_name, "namespace": ns},
         "spec": {
             "backoffLimit": 0, "parallelism": 10, "ttlSecondsAfterFinished": 30,
-            "template": {"spec": {"restartPolicy": "Never", "containers": [{
+            "template": {"spec": {"restartPolicy": "Never",
+                                  "securityContext": {"runAsNonRoot": True,
+                                                      "runAsUser": 65534},
+                                  "containers": [{
                 "name": "load", "image": "busybox:1.36",
+                # Kyverno enforces the tenant container contract in this
+                # namespace (nexus-ops/kyverno-tenant-baseline.yaml). These load
+                # pods are created INSIDE a tenant namespace, so the contract
+                # applies to them exactly as it does to the tenant's own pods —
+                # deliberately not exempted, because an exemption would be a
+                # permanent hole in the namespace the contract exists to protect.
+                # busybox runs as root by default; 65534 is nobody.
+                "securityContext": {
+                    "allowPrivilegeEscalation": False,
+                    "capabilities": {"drop": ["ALL"]},
+                },
                 # Every tenant namespace now carries a ResourceQuota (Phase 6
                 # isolation). A quota that sets requests.* rejects any pod that
                 # declares none — and it rejects the POD, not the Job, so the

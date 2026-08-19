@@ -1,0 +1,228 @@
+# NEXUS tenant container contract — enforced by Kyverno.
+#
+# This file is the SOURCE OF TRUTH for nexus-ops/B1-CONTAINER-CONTRACT.md.
+# B1 is written FROM the live policy, and nexus-ops/test-container-contract.py
+# asserts every rule name here appears there. Change a rule name and that test
+# fails until the doc is updated — the two cannot drift.
+#
+# SCOPE: `tenant-*` namespaces ONLY, and that is not conservatism, it is a
+# measurement. Audited 2026-08-19: all 10 tenant pods already satisfy every rule
+# below, and all 14 pods in kube-system / monitoring / cert-manager violate at
+# least one. node-exporter alone needs hostNetwork + hostPID + hostPath + caps +
+# privilege escalation; svclb-traefik runs root with privilege escalation and
+# fronts every tenant; coredns runs root. A cluster-wide version of this policy
+# would break nothing today — running pods are not re-admitted — and would take
+# the platform down on the NEXT REBOOT, silently, with the cause a file applied
+# the day before.
+#
+# The webhook is separately bounded by config.webhooks.namespaceSelector
+# (nexus-tenant Exists) so that with failurePolicy: Fail a Kyverno outage cannot
+# reach anything outside a tenant namespace. See nexus-ops/kyverno-values.yaml.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: nexus-tenant-baseline
+  annotations:
+    policies.kyverno.io/title: NEXUS tenant container contract
+    policies.kyverno.io/subject: Pod
+    policies.kyverno.io/description: >-
+      The seven conditions a workload must satisfy to run in a NEXUS tenant
+      namespace. Documented for humans in nexus-ops/B1-CONTAINER-CONTRACT.md.
+    # ReplicaSet is DELIBERATELY ABSENT from this list, and the Audit phase is
+    # what found the reason. Kyverno auto-generates controller variants of every
+    # Pod rule; with ReplicaSet included, the background scan failed 6 STALE
+    # ReplicaSets in tenant-tilak — 0 replicas, 24-30 days old, rollout history
+    # retained from before tilak was hardened on 2026-08-04. The live ReplicaSet
+    # passes; those six are inert history that can never be made to comply
+    # because they are immutable records of an older pod template.
+    #
+    # Under Enforce that is not merely noise. The Deployment controller UPDATES
+    # old ReplicaSets during a rollout (scaling them down, touching
+    # annotations), and a rejected UPDATE could wedge the next redeploy of a
+    # live tenant. Not reproduced against a live tenant on purpose — the point
+    # is to remove the possibility, not to observe it.
+    #
+    # Coverage is unaffected. A Deployment is validated at apply time, the
+    # ReplicaSet it creates inherits an already-validated template, and the PODS
+    # are validated at admission regardless. A ReplicaSet crafted by hand with a
+    # bad template is still admitted and still produces zero running pods,
+    # because every Pod it creates is rejected. The Pod rule is authoritative;
+    # autogen only moves the error earlier and makes it legible.
+    pod-policies.kyverno.io/autogen-controllers: Deployment,StatefulSet,DaemonSet,Job,CronJob
+spec:
+  # Fail closed. If Kyverno cannot be reached, a pod in a tenant namespace is
+  # REJECTED rather than admitted unchecked. `Ignore` would mean the control
+  # silently stops applying exactly when something is wrong with the cluster,
+  # which is the green-over-nothing failure this project keeps re-learning.
+  # Deployments retry indefinitely, so a Kyverno restart delays tenant pods; it
+  # does not strand them.
+  failurePolicy: Fail
+  # Scan resources that already exist, not just new admissions — this is what
+  # makes the Audit phase able to report on the ten pods already running.
+  background: true
+  rules:
+    # ---------------------------------------------------------------- 1 ------
+    - name: require-run-as-non-root
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: ["tenant-*"]
+      validate:
+        failureAction: Enforce
+        message: >-
+          NEXUS container contract [require-run-as-non-root]: the pod must set
+          spec.securityContext.runAsNonRoot=true. Required at POD level so it
+          covers every container including ones added later.
+        pattern:
+          spec:
+            securityContext:
+              runAsNonRoot: true
+
+    # ---------------------------------------------------------------- 2 ------
+    - name: require-drop-all-capabilities
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: ["tenant-*"]
+      validate:
+        failureAction: Enforce
+        message: >-
+          NEXUS container contract [require-drop-all-capabilities]: every
+          container must set securityContext.capabilities.drop to include ALL.
+        pattern:
+          spec:
+            containers:
+              - securityContext:
+                  capabilities:
+                    drop: ["ALL"]
+            =(initContainers):
+              - securityContext:
+                  capabilities:
+                    drop: ["ALL"]
+            =(ephemeralContainers):
+              - securityContext:
+                  capabilities:
+                    drop: ["ALL"]
+
+    # ---------------------------------------------------------------- 3 ------
+    - name: disallow-privilege-escalation
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: ["tenant-*"]
+      validate:
+        failureAction: Enforce
+        message: >-
+          NEXUS container contract [disallow-privilege-escalation]: every
+          container must set securityContext.allowPrivilegeEscalation=false.
+        pattern:
+          spec:
+            containers:
+              - securityContext:
+                  allowPrivilegeEscalation: false
+            =(initContainers):
+              - securityContext:
+                  allowPrivilegeEscalation: false
+            =(ephemeralContainers):
+              - securityContext:
+                  allowPrivilegeEscalation: false
+
+    # ---------------------------------------------------------------- 4 ------
+    # Added beyond the original five at the operator's request. `privileged`
+    # is the single flag that voids every other control on this list, and it is
+    # exactly what CI's PR #1 was built to catch (CKV_K8S_16).
+    - name: disallow-privileged
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: ["tenant-*"]
+      validate:
+        failureAction: Enforce
+        message: >-
+          NEXUS container contract [disallow-privileged]: privileged containers
+          are never permitted in a tenant namespace.
+        pattern:
+          spec:
+            containers:
+              - =(securityContext):
+                  =(privileged): false
+            =(initContainers):
+              - =(securityContext):
+                  =(privileged): false
+            =(ephemeralContainers):
+              - =(securityContext):
+                  =(privileged): false
+
+    # ---------------------------------------------------------------- 5 ------
+    # hostIPC included alongside hostNetwork/hostPID at the operator's request:
+    # same family, same escape, and leaving it out would document a gap.
+    - name: disallow-host-namespaces
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: ["tenant-*"]
+      validate:
+        failureAction: Enforce
+        message: >-
+          NEXUS container contract [disallow-host-namespaces]: hostNetwork,
+          hostPID and hostIPC are not permitted. A tenant sharing a host
+          namespace can see or reach every other tenant on this node.
+        pattern:
+          spec:
+            =(hostNetwork): false
+            =(hostPID): false
+            =(hostIPC): false
+
+    # ---------------------------------------------------------------- 6 ------
+    - name: disallow-host-path
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: ["tenant-*"]
+      validate:
+        failureAction: Enforce
+        message: >-
+          NEXUS container contract [disallow-host-path]: hostPath volumes are
+          not permitted. Tenant workloads are stateless — use emptyDir or a
+          ConfigMap. A hostPath mount reaches the node's filesystem and every
+          other tenant's data on it.
+        pattern:
+          spec:
+            =(volumes):
+              - X(hostPath): "null"
+
+    # ---------------------------------------------------------------- 7 ------
+    # Partly redundant with the per-namespace ResourceQuota, which already
+    # rejects a pod declaring no limits. Kept because the quota's rejection is
+    # opaque ("exceeded quota") while this names the missing field, and because
+    # a quota can be changed independently of this contract.
+    - name: require-resource-limits
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: ["tenant-*"]
+      validate:
+        failureAction: Enforce
+        message: >-
+          NEXUS container contract [require-resource-limits]: every container
+          must declare resources.limits.cpu and resources.limits.memory.
+          Without them one tenant can starve the node and every other tenant.
+        pattern:
+          spec:
+            containers:
+              - resources:
+                  limits:
+                    cpu: "?*"
+                    memory: "?*"
+            =(initContainers):
+              - resources:
+                  limits:
+                    cpu: "?*"
+                    memory: "?*"

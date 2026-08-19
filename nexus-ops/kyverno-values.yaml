@@ -1,0 +1,74 @@
+# Kyverno install values for NEXUS — single-node k3s on a laptop.
+#
+# THE ONE SETTING THAT MATTERS MOST IS config.webhooks.namespaceSelector.
+#
+# The policies are scoped to `tenant-*` in their own match blocks, but that is a
+# decision Kyverno makes AFTER the API server has already called it. With
+# failurePolicy: Fail, a Kyverno that is down or not yet started means the API
+# server's call FAILS — and every request it was configured to intercept is
+# rejected. So the blast radius is decided by the webhook configuration, not by
+# the policy match block.
+#
+# This selector puts the boundary in the API server itself: it only calls
+# Kyverno for namespaces carrying the `nexus-tenant` label. That label is
+# stamped by the Django provisioner at namespace creation
+# (k8s_provisioner.py:501, `labels={"nexus-tenant": schema_name}`) and exists on
+# every tenant namespace and on nothing else.
+#
+# POSITIVE ALLOWLIST, NOT AN EXCLUSION LIST, and the direction is deliberate:
+# an exclusion list has to be updated every time a new system namespace appears,
+# and forgetting means a Kyverno outage takes out cluster infrastructure. An
+# allowlist keyed on a label only tenants carry cannot acquire new members by
+# accident. It is complete by construction rather than by maintenance.
+#
+# Consequence, stated so nobody is surprised: a pod created in a tenant
+# namespace while Kyverno is down will be REJECTED. Deployments retry
+# indefinitely, so this self-heals once Kyverno is Ready — it delays tenant pods
+# at boot, it does not strand them. Nothing outside tenant namespaces is ever
+# affected, including kube-system, monitoring, cert-manager and Traefik.
+#
+# nexus-backend needs no exclusion at all: it is a systemd unit on the host, not
+# a pod, so no admission webhook can reach it under any configuration.
+config:
+  webhooks:
+    namespaceSelector:
+      matchExpressions:
+        - key: nexus-tenant
+          operator: Exists
+
+# Single node: one replica each. The chart's HA defaults would schedule three
+# and two would sit Pending forever on a one-node cluster.
+admissionController:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 384Mi
+
+# Needed for background scanning, which is what produces PolicyReports over
+# the ALREADY-RUNNING pods during the Audit phase. Without it, Audit would only
+# report on newly created pods and the existing ten would go unchecked.
+backgroundController:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+# Produces the PolicyReport objects the Audit phase is read from.
+reportsController:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+# Not used: NEXUS has no cleanup policies, and this node has 4 cores total.
+cleanupController:
+  enabled: false

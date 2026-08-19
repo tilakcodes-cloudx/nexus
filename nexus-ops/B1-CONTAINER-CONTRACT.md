@@ -1,0 +1,317 @@
+# B1 — The NEXUS Container Contract
+
+**What a container must satisfy to run in a NEXUS tenant namespace, and what
+happens if it does not.**
+
+Written 2026-08-19, **from the live cluster** — every clause below was read out
+of `ClusterPolicy/nexus-tenant-baseline` with
+`kubectl get clusterpolicy nexus-tenant-baseline -o json`, not from a design
+document. The rule names are the real ones; the rejection text is the real text
+a caller receives.
+
+`nexus-ops/test-container-contract.py` asserts that every rule in the live
+policy appears in this file and vice versa. If they disagree, that test fails.
+This document cannot quietly go stale.
+
+---
+
+## 0. In one paragraph
+
+A tenant workload runs **unprivileged, unable to gain privilege, with no Linux
+capabilities, in its own namespaces, with no access to the node's filesystem,
+and with a declared ceiling on CPU and memory.** Those seven conditions are
+checked by an admission webhook at the moment a pod is created. A pod that
+fails any of them is **rejected** — it does not start degraded, and it does not
+start and get killed later. It never exists.
+
+---
+
+## 1. The seven conditions
+
+Each is enforced by the named Kyverno rule. The **Rejected because** column is
+the literal message text.
+
+### 1.1 `require-run-as-non-root`
+
+    spec.securityContext.runAsNonRoot: true
+
+Required at **pod level**, not per container, so it covers every container in
+the pod including any added later.
+
+> NEXUS container contract [require-run-as-non-root]: the pod must set
+> spec.securityContext.runAsNonRoot=true. Required at POD level so it covers
+> every container including ones added later.
+
+**Why:** a container running as uid 0 that escapes its namespace lands on the
+host as root. Everything else in this contract is weaker if this is not true.
+
+### 1.2 `require-drop-all-capabilities`
+
+    securityContext.capabilities.drop: ["ALL"]
+
+on **every** container, init container and ephemeral container.
+
+> NEXUS container contract [require-drop-all-capabilities]: every container
+> must set securityContext.capabilities.drop to include ALL.
+
+**Why:** the default capability set includes `CAP_NET_RAW` (packet spoofing on
+the pod network, which is how a tenant would attack the isolation boundary) and
+`CAP_CHOWN`/`CAP_SETUID`. A web server needs none of them.
+
+### 1.3 `disallow-privilege-escalation`
+
+    securityContext.allowPrivilegeEscalation: false
+
+on every container, init container and ephemeral container.
+
+> NEXUS container contract [disallow-privilege-escalation]: every container
+> must set securityContext.allowPrivilegeEscalation=false.
+
+**Why:** without it a setuid binary inside the image can regain what 1.1 and
+1.2 took away. Non-root plus capability-dropping is only durable if the process
+cannot climb back.
+
+### 1.4 `disallow-privileged`
+
+    securityContext.privileged: false   (or absent)
+
+> NEXUS container contract [disallow-privileged]: privileged containers are
+> never permitted in a tenant namespace.
+
+**Why:** `privileged: true` voids every other rule on this list at once. This
+is the exact flag NEXUS's CI gate was built around — Checkov CKV_K8S_16, the
+finding that failed PR #1 on 2026-08-02.
+
+### 1.5 `disallow-host-namespaces`
+
+    spec.hostNetwork: false   (or absent)
+    spec.hostPID:     false   (or absent)
+    spec.hostIPC:     false   (or absent)
+
+> NEXUS container contract [disallow-host-namespaces]: hostNetwork, hostPID and
+> hostIPC are not permitted. A tenant sharing a host namespace can see or reach
+> every other tenant on this node.
+
+**Why:** this is the rule that protects the isolation story directly. A pod on
+`hostNetwork` bypasses the NetworkPolicy entirely — the deny-by-default rules
+that make cross-tenant traffic fail with `rc=7` operate on the pod network, and
+a host-network pod is not on it. `hostPID` exposes every process on the node.
+
+### 1.6 `disallow-host-path`
+
+    no volume may have a `hostPath` source
+
+> NEXUS container contract [disallow-host-path]: hostPath volumes are not
+> permitted. Tenant workloads are stateless — use emptyDir or a ConfigMap. A
+> hostPath mount reaches the node's filesystem and every other tenant's data
+> on it.
+
+**Why:** a `hostPath` of `/` is a complete bypass of every other control here.
+Permitted volume types in practice: `configMap`, `emptyDir`, `secret`,
+`projected`, `downwardAPI`.
+
+### 1.7 `require-resource-limits`
+
+    resources.limits.cpu     must be set
+    resources.limits.memory  must be set
+
+on every container and init container.
+
+> NEXUS container contract [require-resource-limits]: every container must
+> declare resources.limits.cpu and resources.limits.memory. Without them one
+> tenant can starve the node and every other tenant.
+
+**Why:** this is a **multi-tenancy** control, not a hardening one. NEXUS runs
+every tenant on one 4-core node. An unbounded container is a denial of service
+against every other tenant on the box.
+
+Partly redundant with the per-namespace `ResourceQuota`, which already refuses
+a pod declaring no limits. Kept because the quota's rejection says "exceeded
+quota" while this names the missing field, and because the quota can be changed
+independently of this contract.
+
+---
+
+## 2. What a compliant pod looks like
+
+Minimum viable, and this exact spec was admitted during rollout verification:
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata: {name: example, namespace: tenant-<schema>}
+spec:
+  securityContext:                       # 1.1
+    runAsNonRoot: true
+    runAsUser: 65534
+  containers:
+    - name: app
+      image: <your image>
+      securityContext:
+        allowPrivilegeEscalation: false  # 1.3
+        capabilities: {drop: ["ALL"]}    # 1.2
+      resources:                         # 1.7
+        requests: {cpu: 10m, memory: 16Mi}
+        limits:   {cpu: 50m, memory: 32Mi}
+```
+
+`requests` are not required by this contract but **are** required by the
+namespace's ResourceQuota, so declare both.
+
+**Your image must listen on port 8080**, not 80. That is not part of this
+contract — it is the platform's Service `targetPort`, enforced by nothing and
+failing as an unreachable site rather than a rejected pod. A container that
+cannot bind a privileged port is the reason 8080 was chosen.
+
+---
+
+## 3. Scope — where the contract applies, and where it does not
+
+**Applies to:** namespaces matching `tenant-*` and carrying the label
+`nexus-tenant`, which the Django provisioner stamps at namespace creation
+(`k8s_provisioner.py:501`).
+
+**Does NOT apply to:** `kube-system`, `monitoring`, `cert-manager`,
+`kube-public`, `kube-node-lease`, `default`, `kyverno`, or the host.
+
+That exclusion is a measurement, not an oversight. Audited 2026-08-19:
+
+| namespace group | pods | verdict |
+|---|---|---|
+| `tenant-*` | 10/10 | satisfy all seven rules |
+| `kube-system`, `monitoring`, `cert-manager` | 14/14 | violate at least one |
+
+`node-exporter` requires `hostNetwork` + `hostPID` + `hostPath` and could not
+function without them. `svclb-traefik`, which fronts every tenant site, runs as
+root with privilege escalation. `coredns` runs as root. A cluster-wide version
+of this contract would break nothing on the day it was applied — running pods
+are not re-admitted — and would take the platform down on the **next reboot**,
+with the cause a file applied the day before.
+
+**The host is out of scope by construction.** `nexus-backend` and
+`nexus-frontend` are systemd units, and Postgres and Redis are Docker
+containers under Docker's own containerd. None are pods; no admission webhook
+can reach them under any configuration.
+
+---
+
+## 4. What this contract does NOT do
+
+Stated explicitly, because a security document that lists only what it enforces
+invites the reader to assume the rest.
+
+- **No registry allowlist.** A tenant image may come from any registry.
+- **No digest requirement.** A floating tag such as `:latest` is accepted, so
+  two deploys of "the same" tenant can run different code. The platform default
+  image *is* digest-pinned; a tenant-supplied one need not be.
+- **No signature or provenance verification.** Nothing checks who built the
+  image.
+- **No vulnerability scanning.** A knowingly-CVE-ridden image is admitted.
+- **No read-only root filesystem requirement.** NEXUS's own tenant pods seal
+  their rootfs, but the contract does not require it of a tenant-supplied image.
+- **No seccomp requirement.** NEXUS's own pods set `RuntimeDefault`; the
+  contract does not demand it.
+- **No egress restriction.** The NetworkPolicy is `policyTypes: [Ingress]`, so
+  a tenant pod may make outbound connections.
+
+Items 1-4 are the natural next layer and would be an image-policy change, not
+an edit to this one.
+
+---
+
+## 5. Failure modes — how this control itself can fail
+
+The contract is only as good as the webhook enforcing it.
+
+### 5.1 Kyverno crashes → enforcement HOLDS (fail-closed)
+
+`failurePolicy: Fail`. If the API server cannot reach Kyverno, pod creation in
+a tenant namespace is **rejected**. Tenant pods are delayed, not stranded —
+ReplicaSet controllers retry indefinitely, so it self-heals when Kyverno
+returns. Nothing outside `tenant-*` is affected, proven below.
+
+### 5.2 Kyverno shuts down GRACEFULLY → enforcement STOPS SILENTLY
+
+**This is the important one and it was found by testing, not by reading docs.**
+
+Kyverno *deregisters* `kyverno-resource-validating-webhook-cfg` when the
+admission controller exits cleanly, and recreates it on startup
+(`autoUpdateWebhooks.enabled: true`, the chart default). With the webhook
+absent there is nothing to fail closed against, so **pods are admitted
+unchecked and nothing announces it.**
+
+Measured 2026-08-19 by scaling the admission controller to 0:
+
+| | result |
+|---|---|
+| webhook config after graceful shutdown | **deleted** |
+| pod creation in `tenant-tilak` | **admitted, unchecked** |
+| webhook after restart | recreated, `failurePolicy=Fail`, correct selector |
+| enforcement after restart | violation rejected again |
+
+So `failurePolicy: Fail` protects against **abrupt** failure (crash, OOM,
+partition — the webhook config survives) and **not** against orderly shutdown
+(`helm uninstall`, `kubectl scale --replicas=0`, node shutdown).
+
+**Practical consequence: there is a window at every boot** — this node is
+power-keyed off roughly daily — between the API server accepting pods and
+Kyverno registering its webhook, during which a tenant pod could be admitted
+unchecked. In practice the pods created in that window come from NEXUS's own
+hardened Deployment templates and would pass anyway; the exposure is a
+non-compliant workload created during those seconds.
+
+**Not mitigated.** `autoUpdateWebhooks: false` would make the webhook
+persistent and close the gap, at the cost of tenant pods being unable to start
+at all whenever Kyverno is down — including permanently, if Kyverno ever fails
+to start. That trade has not been taken and should be a deliberate decision.
+
+### 5.3 Verifying the control is actually live
+
+Never infer enforcement from the policy object existing — that is the same
+mistake as reading `kubectl get netpol` and concluding isolation works, which
+this project has already made once. Check the webhook, then prove it:
+
+    kubectl get validatingwebhookconfiguration kyverno-resource-validating-webhook-cfg \
+      -o jsonpath='{.webhooks[0].failurePolicy}{"\n"}'      # want: Fail
+
+    kubectl apply -f nexus-ops/kyverno-violation-control.yaml   # want: REJECTED
+
+A control that has only ever been seen passing proves nothing. The second
+command must fail; if it succeeds, enforcement is off.
+
+---
+
+## 6. Verification performed at rollout (2026-08-19)
+
+| check | result |
+|---|---|
+| Audit-phase background scan | **105 pass, 0 fail** over 10 Pods + 5 Deployments |
+| deliberate violation in `tenant-tilak` | **REJECTED**, 7/7 rules named the failing path |
+| compliant pod in `tenant-tilak` | **ADMITTED** |
+| same violation shape in `default` | **ADMITTED** — correctly out of scope |
+| Kyverno down: `default`/`monitoring`/`kube-system`/`cert-manager` | pod creation **still worked** |
+| Kyverno down: tenant sites | 200 — running pods unaffected |
+| Kyverno down: `nexus-backend` | `active`, API 200 — not a pod, unreachable by webhooks |
+| isolation probe under Enforce | **ENFORCED**, 4/4 `rc=7`, control 200 |
+| all five tenants after rollout | 200, 2/2 pods each |
+
+---
+
+## 7. Consequences for platform tooling
+
+Anything that creates a pod **inside a tenant namespace** is bound by this
+contract. Two NEXUS tools were not compliant and were fixed rather than
+exempted, because an exemption is a permanent hole in the namespace the
+contract exists to protect:
+
+- **`nexus-ops/probe-isolation.sh`** — the settled-pod isolation probe. This is
+  the only signal that can detect the 2026-08-04 inert-NetworkPolicy failure,
+  so breaking it would have been the most expensive possible casualty.
+- **`/api/infra/surge`** — the busybox load generator behind the surge demo.
+
+Both now declare `runAsNonRoot`, `drop: ["ALL"]` and
+`allowPrivilegeEscalation: false`.
+
+**If you add tooling that creates pods in a tenant namespace, it must satisfy
+this contract.** There is no exemption mechanism configured — Kyverno's
+`PolicyException` feature is disabled in this install.

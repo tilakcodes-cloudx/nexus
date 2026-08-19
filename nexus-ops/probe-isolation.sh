@@ -128,8 +128,11 @@ SRC_SVC="${IPS[0]}"
 hr; echo "[3] SETTLED-POD CROSS-TENANT PROBE (source: ${SRC_NS})"
 cleanup; sleep 2
 kubectl run "$POD" -n "$SRC_NS" --restart=Never --image=curlimages/curl --overrides='
-{"spec":{"containers":[{"name":"probe","image":"curlimages/curl",
+{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":100},
+ "containers":[{"name":"probe","image":"curlimages/curl",
   "command":["sleep","300"],
+  "securityContext":{"allowPrivilegeEscalation":false,
+                     "capabilities":{"drop":["ALL"]}},
   "resources":{"requests":{"cpu":"50m","memory":"64Mi"},
                "limits":{"cpu":"200m","memory":"128Mi"}}}]}}' >/dev/null 2>&1 \
   || { echo "  FAILED to create probe pod (quota? see CLAUDE.md quota trap)"; exit 1; }
