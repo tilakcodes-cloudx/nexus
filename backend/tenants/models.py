@@ -23,6 +23,26 @@ class Tenant(TenantMixin):
     country = models.CharField(max_length=100, blank=True)
     status = models.CharField(max_length=50, default="provisioning")
     site_html = models.TextField(blank=True, default="")
+    # An ALREADY-BUILT container image the tenant supplies for its own workload.
+    # There is no registry and no build pipeline here — this is a reference to
+    # something that already exists somewhere pullable.
+    #
+    # EMPTY STRING MEANS "use the platform default" (k8s_provisioner.TENANT_IMAGE).
+    # Deliberately blank-not-null, for the same reason site_html and logo are:
+    # a nullable column gives two different spellings of "unset" (None and ""),
+    # and every reader then has to handle both or quietly mishandle one.
+    #
+    # 512 chars covers a fully-qualified reference with both a tag and a digest,
+    # e.g. registry.example.com:5000/org/repo:v1.2.3@sha256:<64 hex> ~= 110.
+    # Length is counted in CHARACTERS (see the logo comment above); image
+    # references are ASCII by validation, so characters and bytes agree here —
+    # unlike logo, where they do not.
+    #
+    # WHAT THIS FIELD IS NOT: it is not validated against a registry allowlist,
+    # not required to be digest-pinned, and not signature-checked. Those are
+    # admission-control decisions and belong in the controller, not in a model
+    # field. See validate_image() in serializers.py.
+    image = models.CharField(max_length=512, blank=True, default="")
     created_on = models.DateField(auto_now_add=True)
 
     auto_create_schema = True  # this is the line that makes provisioning "real"

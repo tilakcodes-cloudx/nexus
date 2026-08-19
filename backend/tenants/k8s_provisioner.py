@@ -251,12 +251,35 @@ def ensure_tenant_isolation(core_v1, networking_v1, namespace_name: str, schema_
     return result
 
 
-def build_tenant_deployment(schema_name: str, html_hash: str):
+def build_tenant_deployment(schema_name: str, html_hash: str, image: str = None):
     """
     Build the tenant Deployment. PURE — constructs and returns the object, talks
     to nothing. Extracted from provision_tenant_namespace() on 2026-08-04 so the
     emitted spec can be verified against the live baseline WITHOUT a cluster
     (see nexus-ops/test-provisioner-spec.py).
+
+    `image` is an already-built reference supplied by the tenant. Falsy (None or
+    "") means USE THE PLATFORM DEFAULT, TENANT_IMAGE — which is what every
+    tenant created before 2026-08-19 has, so their emitted spec is byte-identical
+    to what it was before this parameter existed. The default is keyword-optional
+    for exactly that reason: every existing caller keeps working untouched.
+
+    THE HARDENING BELOW IS APPLIED IDENTICALLY WHATEVER THE IMAGE IS, AND THAT IS
+    THE POINT. A tenant-supplied image runs at uid 10101 with a sealed rootfs,
+    ALL capabilities dropped, RuntimeDefault seccomp and no ServiceAccount token,
+    and must listen on TENANT_CONTAINER_PORT. An image that cannot live under
+    those terms will CrashLoopBackOff, loudly, which is the correct outcome —
+    the alternative is per-tenant relaxation of the security context, which
+    would make the platform's isolation story depend on what a tenant uploaded.
+    Nothing in this function branches on `image` except the image field itself;
+    test-provisioner-spec.py asserts that mechanically.
+
+    WHAT CHANGING THE IMAGE DOES COST, stated rather than hidden: TENANT_IMAGE is
+    digest-pinned, and a tenant-supplied floating tag is not. Two deploys months
+    apart can then produce different infrastructure from identical inputs, and
+    CKV_K8S_14/43 would not be satisfiable for that tenant. This function does
+    not refuse an unpinned reference — that is an admission-control policy, and
+    the door is deliberately being built before the guard.
 
     THIS SPEC IS DELIBERATELY BYTE-EQUIVALENT TO terraform/main.tf SECTION 4.
     That is the whole point of SSMRV-WORKLOAD-HANDOFF step 1: when the workload
@@ -272,7 +295,10 @@ def build_tenant_deployment(schema_name: str, html_hash: str):
       * read-only root filesystem, with tmpfs for the only two paths nginx
         actually writes (/tmp holds the pid file and every *_temp_path in
         nginx-unprivileged; /var/cache/nginx is created at startup)
-      * image pinned by DIGEST, pulled Always
+      * image pinned by DIGEST, pulled Always — TRUE OF THE DEFAULT IMAGE ONLY.
+        A tenant-supplied reference is used as given; pullPolicy stays Always,
+        which is what makes a floating tag at least re-resolve on every pod
+        start rather than serving a stale cached layer.
     """
     deployment_name = f"{schema_name}-app"
 
@@ -339,7 +365,9 @@ def build_tenant_deployment(schema_name: str, html_hash: str):
                     containers=[
                         client.V1Container(
                             name=deployment_name,
-                            image=TENANT_IMAGE,
+                            # Falsy -> the platform default. This is the ONLY
+                            # field in this spec that a tenant can influence.
+                            image=image or TENANT_IMAGE,
                             # The image is digest-pinned, so Always costs one
                             # registry HEAD per pod start and guarantees the node
                             # never serves a stale cached layer under a reused tag.
@@ -461,7 +489,7 @@ def spawn_service_rollout(schema_name: str):
     return proc
 
 
-def provision_tenant_namespace(schema_name: str, site_html: str = ""):
+def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str = None):
     """
     Creates a real Kubernetes namespace + Deployment + Service for a tenant.
     This is what makes 'Deploying containers... Starting pods...' real.
@@ -507,7 +535,9 @@ def provision_tenant_namespace(schema_name: str, site_html: str = ""):
 
     # 2. Create a Deployment — the actual pods for this tenant
     deployment_name = f"{schema_name}-app"
-    deployment = build_tenant_deployment(schema_name, html_hash)
+    # Falsy image -> TENANT_IMAGE, so a tenant provisioned before this parameter
+    # existed emits exactly the spec it always did.
+    deployment = build_tenant_deployment(schema_name, html_hash, image=image)
     try:
         apps_v1.create_namespaced_deployment(namespace=namespace_name, body=deployment)
     except ApiException as e:

@@ -293,6 +293,81 @@ check("image is nginx-unprivileged", 'nginx-unprivileged' in emit_ctr['image'], 
 check("TENANT_IMAGE constant used", emit_ctr['image'], TENANT_IMAGE)
 
 # ---------------------------------------------------------------------------
+# TENANT-SUPPLIED IMAGE (added 2026-08-19). build_tenant_deployment() gained an
+# optional `image`; every tenant created before that has image='' and must emit
+# EXACTLY the spec it did before the parameter existed.
+#
+# The assertion that carries the weight is not "the custom image appears". It is
+# that the custom spec and the default spec differ in the image field AND
+# NOTHING ELSE. The hardening is what makes a tenant-supplied image tolerable to
+# run at all, so a change that silently relaxed one securityContext field for
+# custom images would be invisible to any per-field check written by hand.
+# Diffing the whole rendered spec cannot miss a field nobody thought to assert.
+print("\n=== tenant-supplied image: only the image field may differ ===")
+
+CUSTOM = 'registry.example.com:5000/acme/web:v1.2.3'
+emit_default = serialize(build_tenant_deployment('ssmrv', 'HASH'))
+emit_custom = serialize(build_tenant_deployment('ssmrv', 'HASH', image=CUSTOM))
+
+check("default path unchanged by the new parameter", emit_default, serialize(
+      build_tenant_deployment('ssmrv', 'HASH', image=None)))
+check("empty string is treated as 'use the default', not as an image",
+      serialize(build_tenant_deployment('ssmrv', 'HASH', image=''))
+      ['spec']['template']['spec']['containers'][0]['image'], TENANT_IMAGE)
+check("custom image reaches the container",
+      emit_custom['spec']['template']['spec']['containers'][0]['image'], CUSTOM)
+
+
+def _diff_paths(a, b, pre=''):
+    """Every leaf path where two rendered specs disagree."""
+    out = []
+    if isinstance(a, dict) or isinstance(b, dict):
+        a, b = a or {}, b or {}
+        for k in sorted(set(a) | set(b)):
+            out += _diff_paths(a.get(k), b.get(k), pre + '.' + k)
+    elif isinstance(a, list) or isinstance(b, list):
+        a, b = a or [], b or []
+        for i in range(max(len(a), len(b))):
+            out += _diff_paths(a[i] if i < len(a) else None,
+                               b[i] if i < len(b) else None, '%s[%d]' % (pre, i))
+    elif a != b:
+        out.append(pre)
+    return out
+
+
+diff = _diff_paths(emit_default, emit_custom)
+check("custom vs default differ in EXACTLY one leaf", len(diff), 1)
+check("...and that leaf is the image",
+      diff, ['.spec.template.spec.containers[0].image'])
+
+# Spelled out individually as well, because the diff above is only as good as
+# _diff_paths, and these are the fields whose loss would matter most.
+cust_ctr = emit_custom['spec']['template']['spec']['containers'][0]
+cust_pod = emit_custom['spec']['template']['spec']
+check("custom image still runs as the high uid", cust_ctr['securityContext']['runAsUser'],
+      TENANT_RUN_AS_UID)
+check("custom image still has a read-only rootfs",
+      cust_ctr['securityContext']['readOnlyRootFilesystem'], True)
+check("custom image still drops ALL capabilities",
+      cust_ctr['securityContext']['capabilities']['drop'], ['ALL'])
+check("custom image still forbids privilege escalation",
+      cust_ctr['securityContext']['allowPrivilegeEscalation'], False)
+check("custom image still gets no ServiceAccount token",
+      cust_pod['automountServiceAccountToken'], False)
+check("custom image still gets RuntimeDefault seccomp",
+      cust_pod['securityContext']['seccompProfile']['type'], 'RuntimeDefault')
+check("custom image still confined to TENANT_CONTAINER_PORT",
+      cust_ctr['ports'][0]['containerPort'], TENANT_CONTAINER_PORT)
+check("custom image cannot change imagePullPolicy", cust_ctr['imagePullPolicy'], 'Always')
+
+# HONEST: an unpinned custom image is ACCEPTED. This is the door, not the guard —
+# the admission controller is what will decide whether to allow it. Asserting the
+# current behaviour means a future change to it cannot pass unnoticed.
+check("an unpinned custom tag IS accepted today (no digest requirement yet)",
+      '@sha256:' in serialize(build_tenant_deployment('ssmrv', 'HASH', image='acme/web:latest'))
+      ['spec']['template']['spec']['containers'][0]['image'], False)
+
+# ---------------------------------------------------------------------------
 print("\n=== Service: targetPort follows the container to 8080 ===")
 live_svc = load('svc.yaml')
 emit_svc = serialize(build_tenant_service('ssmrv'))
