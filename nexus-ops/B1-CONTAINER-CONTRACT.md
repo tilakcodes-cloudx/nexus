@@ -266,7 +266,11 @@ an opportunity to occur. Any figure here today would be an estimate wearing a
 measurement's clothes, which is the failure this whole section documents.
 
 `nexus-ops/measure-kyverno-boot-window.sh` captures it on the next natural
-reboot. Run it once afterwards; it reads timestamps already recorded, so it is
+reboot, and `nexus-ops/kyverno-boot-window-results.md` is the ledger it feeds —
+**currently n = 0**. That file fixes the methodology in advance: minimum three
+boots before any figure lands here, report the range and the max rather than the
+mean, and treat a single sample as provisional. The rules were written before
+any data existed, so a convenient first result cannot become "the number". Run it once afterwards; it reads timestamps already recorded, so it is
 correct whenever it runs during that boot. It **refuses** rather than reporting
 when the measurement would be invalid — exit 2 if Kyverno was installed after
 the boot (which is what it returns today), exit 3 if the webhook is absent right
