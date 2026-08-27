@@ -15,10 +15,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Install Python deps first — separate layer means Docker caches this
 # and skips reinstalling every time you only change your code
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt gunicorn
 
 COPY . .
 
+RUN useradd -m appuser
+USER appuser
 EXPOSE 8000
-
-CMD ["python", "manage.py", "runserver", "0.0.0.0:8000"]
+CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "3", "nexus_core.wsgi:application"]
