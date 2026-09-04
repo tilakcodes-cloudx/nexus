@@ -1,0 +1,46 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: nexus
+spec:
+  replicas: 1
+  revisionHistoryLimit: 10
+  selector:
+    matchLabels:
+      app: postgres
+  strategy:
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 25%
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5432
+              protocol: TCP
+          env:
+            - name: POSTGRES_DB
+              value: nexus
+            - name: POSTGRES_USER
+              value: nexus
+            # PLACEHOLDER — externalized to a Secret in Task 1. Do not go live with this.
+            - name: POSTGRES_PASSWORD
+              value: changeme-generate-a-real-one
+          resources: {}
+          volumeMounts:
+            - name: pgdata
+              mountPath: /var/lib/postgresql/data
+      restartPolicy: Always
+      terminationGracePeriodSeconds: 30
+      volumes:
+        # DATA-LOSS RISK — emptyDir is ephemeral. Replaced with a PersistentVolumeClaim in Task 2.
+        - name: pgdata
+          emptyDir: {}
