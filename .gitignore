@@ -98,3 +98,4 @@ nexus-ops/drift-state.json
 # future nexus-frontend/rendered/ or terraform/rendered/ that someone means to
 # commit.
 /rendered/
+pilot/nexus-secret.yaml

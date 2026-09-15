@@ -27,13 +27,24 @@ spec:
             - containerPort: 8000
               protocol: TCP
           env:
-            # PLACEHOLDER — externalized to a Secret in Task 1. Do not go live with this.
             - name: DJANGO_SECRET_KEY
-              value: REPLACE-WITH-A-REAL-SECRET-BEFORE-GOING-LIVE
-            # PLACEHOLDER — externalized to a Secret in Task 1. Do not go live with this.
-            - name: DATABASE_URL
-              value: postgres://nexus:changeme-generate-a-real-one@postgres:5432/nexus
-          resources: {}
+              valueFrom:
+                secretKeyRef:
+                  name: nexus-secrets
+                  key: DJANGO_SECRET_KEY
+            - name: DB_NAME
+              value: nexus
+            - name: DB_USER
+              value: nexus
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: nexus-secrets
+                  key: DB_PASSWORD
+            - name: DB_HOST
+              value: postgres
+            - name: DB_PORT
+              value: "5432"
       imagePullSecrets:
         - name: ghcr-secret
       restartPolicy: Always
