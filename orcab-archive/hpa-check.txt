@@ -1,0 +1,21 @@
+8:    return client.CoreV1Api(), client.AppsV1Api(), client.AutoscalingV2Api(), client.NetworkingV1Api(), client.CustomObjectsApi()
+13:    Creates a real Kubernetes namespace + Deployment + Service for a tenant.
+45:                        resources=client.V1ResourceRequirements(
+46:                            requests={"cpu": "50m", "memory": "64Mi"},
+47:                            limits={"cpu": "200m", "memory": "128Mi"},
+72:    # 3. Create a Service — exposes the pods inside the cluster
+73:    service = client.V1Service(
+74:        metadata=client.V1ObjectMeta(name=f"{schema_name}-svc", namespace=namespace_name),
+75:        spec=client.V1ServiceSpec(
+77:            ports=[client.V1ServicePort(port=80, target_port=80)],
+87:    hpa = client.V2HorizontalPodAutoscaler(
+88:        metadata=client.V1ObjectMeta(name=f"{schema_name}-hpa", namespace=namespace_name),
+89:        spec=client.V2HorizontalPodAutoscalerSpec(
+90:            scale_target_ref=client.V2CrossVersionObjectReference(
+101:                        name="cpu",
+102:                        target=client.V2MetricTarget(
+112:        autoscaling_v1.create_namespaced_horizontal_pod_autoscaler(namespace=namespace_name, body=hpa)
+145:    # 5. Ingress — routes {subdomain}.nexus.local to this tenant's Service
+167:                                    service=client.V1IngressServiceBackend(
+168:                                        name=f"{schema_name}-svc",
+169:                                        port=client.V1ServiceBackendPort(number=80),

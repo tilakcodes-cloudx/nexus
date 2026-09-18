@@ -1,0 +1,7 @@
+3: wlp2s0    inet 192.168.31.131/24 metric 1024 brd 192.168.31.255 scope global dynamic wlp2s0\       valid_lft 27720sec preferred_lft 27720sec
+3: wlp2s0    inet 192.168.31.100/24 brd 192.168.31.255 scope global secondary noprefixroute wlp2s0\       valid_lft forever preferred_lft forever
+3: wlp2s0    inet6 2409:4091:9008:3207:e469:95ca:d7e8:c30e/64 scope global temporary dynamic \       valid_lft 70642sec preferred_lft 70642sec
+3: wlp2s0    inet6 2409:4091:9008:3207:9ba2:350e:4987:ca12/64 scope global dynamic mngtmpaddr noprefixroute \       valid_lft 70642sec preferred_lft 70642sec
+3: wlp2s0    inet6 2409:4091:9008:3207:7471:2107:1122:d148/64 scope global temporary dynamic \       valid_lft 70642sec preferred_lft 70642sec
+3: wlp2s0    inet6 2409:4091:9008:3207:b669:21ff:fe28:b3ab/64 scope global dynamic mngtmpaddr noprefixroute \       valid_lft 70642sec preferred_lft 70642sec
+3: wlp2s0    inet6 fe80::dac6:7543:86e1:14cc/64 scope link noprefixroute \       valid_lft forever preferred_lft forever

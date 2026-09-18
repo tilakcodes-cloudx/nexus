@@ -1,0 +1,49 @@
+=== NEXUS isolation probe — 2026-08-05T03:31:19Z ===
+------------------------------------------------------------
+[0] wait for the k3s API to be serving
+  API ready after 1s
+------------------------------------------------------------
+[1] POST-BOOT NETWORK STATE (did the staged fix land?)
+--- networkd ownership of wlp2s0 (want: n/a or unmanaged) ---
+                Network File: /run/systemd/network/zzzz-dracut-default.network
+                       State: routable (configured)
+--- IPv4 on wlp2s0 (want: ONE address, 192.168.31.100) ---
+  3: wlp2s0    inet 192.168.31.131/24 metric 1024 brd 192.168.31.255 scope global dynamic wlp2s0\       valid_lft 25735sec preferred_lft 25735sec
+  3: wlp2s0    inet 192.168.31.100/24 brd 192.168.31.255 scope global secondary noprefixroute wlp2s0\       valid_lft forever preferred_lft forever
+--- default routes (want: ONE, proto static) ---
+  default via 192.168.31.1 dev wlp2s0 proto static metric 600 
+  default via 192.168.31.1 dev wlp2s0 proto dhcp src 192.168.31.131 metric 1024 
+--- node InternalIPs (want: single IPv4, no IPv6) ---
+  InternalIP=192.168.31.131
+  InternalIP=2409:4091:9008:3207:e469:95ca:d7e8:c30e
+  Hostname=orcab
+--- kubelet node-ip argv (want: no comma / second family) ---
+  --node-ip=192.168.31.131,2409:4091:9008:3207:e469:95ca:d7e8:c30e
+--- NodeIPs-changed count this boot (baseline was 2223 all-boots on 2026-08-05) ---
+  this boot: 12
+  all boots: 2231
+------------------------------------------------------------
+[2] TENANT REACHABILITY THROUGH TRAEFIK (all 8 must be 200)
+  tilak            200
+  chaitanya        200
+  ssmrv            200
+  demo2            200
+  testing          200
+  jb               200
+  rahul            200
+  helpinghearts    200
+  -> 8/8 serving, 0 not
+------------------------------------------------------------
+[3] SETTLED-POD CROSS-TENANT PROBE (source: tenant-tilak)
+  probe pod Ready; settling 10s before first call (race trap)
+--- CONTROL (must be 200, proves the probe pod's networking works) ---
+  tilak -> OWN svc 10.43.254.95      rc=0  code=200  expect=200
+--- TESTS (must be BLOCKED: rc=7, empty code) ---
+  tilak -> ssmrv 10.43.8.103         rc=7  code=000  expect=blocked/rc7
+  tilak -> demo2 10.43.65.54         rc=7  code=000  expect=blocked/rc7
+------------------------------------------------------------
+=== VERDICT ===
+  control OK (own-svc 200) — the tests below are meaningful
+  ISOLATION IS ENFORCED — 2/2 cross-tenant calls blocked (rc=7),
+  with the control at 200. This is the first pass since 2026-08-03.
+  NOTE: per Phase 6 this must hold across a REBOOT to count as closed.

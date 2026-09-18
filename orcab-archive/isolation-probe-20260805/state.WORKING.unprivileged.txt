@@ -1,0 +1,21 @@
+### captured 2026-08-05T03:34:37Z, boot 2026-08-05 02:39:57
+### netpol inventory
+NS                     NAME
+tenant-chaitanya       chaitanya-deny-cross-tenant
+tenant-demo2           demo2-deny-cross-tenant
+tenant-helpinghearts   helpinghearts-deny-cross-tenant
+tenant-jb              jb-deny-cross-tenant
+tenant-rahul           rahul-deny-cross-tenant
+tenant-ssmrv           ssmrv-deny-cross-tenant
+tenant-testing         testing-deny-cross-tenant
+tenant-tilak           tilak-deny-cross-tenant
+### node addresses
+InternalIP=192.168.31.131
+InternalIP=2409:4091:9008:3207:e469:95ca:d7e8:c30e
+Hostname=orcab
+### network policy controller lines, this boot
+Aug 05 02:42:27 orcab k3s[1938]: time="2026-08-05T02:42:27Z" level=info msg="Starting network policy controller version v2.6.3-k3s1, built on 2026-06-24T22:52:31Z, go1.26.4"
+Aug 05 02:42:27 orcab k3s[1938]: I0805 02:42:27.096071    1938 network_policy_controller.go:164] Starting network policy controller
+Aug 05 02:42:28 orcab k3s[1938]: I0805 02:42:28.489387    1938 network_policy_controller.go:179] Starting network policy controller full sync goroutine
+### any kube-router error/warn this boot
+(none)
