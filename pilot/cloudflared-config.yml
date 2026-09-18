@@ -1,0 +1,7 @@
+tunnel: 95677a7a-eae7-4112-8567-2bd19c146ff1
+credentials-file: /home/orca1/.cloudflared/95677a7a-eae7-4112-8567-2bd19c146ff1.json
+
+ingress:
+  - hostname: "*.ssmrvnexus.in"
+    service: http://127.0.0.1:80
+  - service: http_status:404
