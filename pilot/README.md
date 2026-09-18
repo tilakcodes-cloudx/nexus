@@ -41,7 +41,22 @@ Traefik, which routes by hostname per `ingress.yaml`. Live at:
 ## Recreating the tunnel from scratch (credentials are NOT in git, by design)
 If the tunnel credentials are ever lost or this is set up on a new machine:
 
+    cloudflared tunnel login
+    cloudflared tunnel create ssmrv-pilot
+    cloudflared tunnel route dns ssmrv-pilot "*.ssmrvnexus.in"
+    # update pilot/cloudflared-config.yml with the new tunnel ID + credentials-file path
+    sudo cloudflared --config pilot/cloudflared-config.yml service install
+    sudo systemctl start cloudflared
+
 ## Recreating the Secret from scratch
+
+    cp pilot/nexus-secret.example.yaml /tmp/nexus-secret.yaml
+    # edit /tmp/nexus-secret.yaml, fill in real values (generate with:
+    #   python3 -c "import secrets; print(secrets.token_urlsafe(48))"   # DJANGO_SECRET_KEY
+    #   python3 -c "import secrets; print(secrets.token_urlsafe(24))"   # DB_PASSWORD
+    kubectl apply -f /tmp/nexus-secret.yaml
+    rm /tmp/nexus-secret.yaml
+
 If Postgres has already initialized its volume with an old password, the DB password
 change requires either an `ALTER ROLE`, or (if the PVC can be safely wiped) deleting and
 recreating `postgres-pvc` so Postgres reinitializes with the new value from the Secret.
