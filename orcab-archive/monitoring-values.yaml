@@ -1,0 +1,55 @@
+# k3s-tuned values for kube-prometheus-stack
+
+# k3s bundles these into one process — the separate scrape targets don't exist
+kubeEtcd:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+kubeProxy:
+  enabled: false
+
+# Grafana — reachable, with a set admin password
+grafana:
+  adminPassword: "__ROTATED_SEE_K8S_SECRET__"
+  service:
+    type: ClusterIP
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 256Mi
+
+# Prometheus — modest retention and resources for a single node
+prometheus:
+  prometheusSpec:
+    retention: 7d
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+      limits:
+        memory: 1Gi
+    # keep storage on the local-path provisioner k3s ships with
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: local-path
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 5Gi
+
+# Alertmanager — keep it light
+alertmanager:
+  alertmanagerSpec:
+    resources:
+      requests:
+        cpu: 25m
+        memory: 64Mi
+      limits:
+        memory: 128Mi
+
+# node-exporter and kube-state-metrics stay on (defaults are fine)
