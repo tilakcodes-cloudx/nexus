@@ -3,7 +3,7 @@ import time
 import subprocess, shutil
 KUBECTL_BIN = shutil.which('kubectl') or '/usr/local/bin/kubectl'
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import AllowAny
+from accounts.permissions import IsSuperAdmin
 from rest_framework.response import Response
 
 
@@ -15,7 +15,7 @@ def _kubectl(args, timeout=15):
 
 
 @api_view(['GET'])
-@permission_classes([AllowAny])
+@permission_classes([IsSuperAdmin])
 def metrics(request):
     node_usage = {}
     top = _kubectl(['top', 'nodes', '--no-headers'])
@@ -81,7 +81,7 @@ def metrics(request):
 
 
 @api_view(['GET'])
-@permission_classes([AllowAny])
+@permission_classes([IsSuperAdmin])
 def tenants_list(request):
     out = []
     r = _kubectl(['get', 'hpa', '-A', '--no-headers'])
@@ -96,7 +96,7 @@ def tenants_list(request):
 
 
 @api_view(['POST'])
-@permission_classes([AllowAny])
+@permission_classes([IsSuperAdmin])
 def kill_pod(request):
     ns = request.data.get('namespace')
     pod = request.data.get('pod')
@@ -116,7 +116,7 @@ def kill_pod(request):
 
 
 @api_view(['POST'])
-@permission_classes([AllowAny])
+@permission_classes([IsSuperAdmin])
 def scale(request):
     """Assign a fixed pod count to a tenant. Because an HPA controls the deployment,
     we raise the HPA floor (minReplicas) so the pods actually persist, and scale now for instant effect."""
@@ -156,7 +156,7 @@ def scale(request):
 
 
 @api_view(['POST'])
-@permission_classes([AllowAny])
+@permission_classes([IsSuperAdmin])
 def reset_scale(request):
     """Return a tenant's HPA floor back to 2 (undo an assignment)."""
     schema = request.data.get('schema')
@@ -171,7 +171,7 @@ def reset_scale(request):
 
 
 @api_view(['POST'])
-@permission_classes([AllowAny])
+@permission_classes([IsSuperAdmin])
 def surge(request):
     """Launch a REAL load-generator Job against a tenant's Service.
     Real traffic -> real CPU -> real HPA scale-up."""
@@ -181,7 +181,10 @@ def surge(request):
     ns = f'tenant-{schema}'
     svc = f'{schema}-svc'
     job_name = f'surge-{schema}'
-    duration = int(request.data.get('duration', 70))
+    try:
+        duration = max(10, min(int(request.data.get('duration', 70)), 120))
+    except (TypeError, ValueError):
+        return Response({'ok': False, 'error': 'duration must be a number'}, status=400)
 
     _kubectl(['delete', 'job', job_name, '-n', ns, '--ignore-not-found'])
 
@@ -270,7 +273,7 @@ def surge(request):
 
 
 @api_view(['GET'])
-@permission_classes([AllowAny])
+@permission_classes([IsSuperAdmin])
 def nodes(request):
     """Real cluster nodes with status, capacity, cordon state, and their pods."""
     node_usage = {}
@@ -326,9 +329,10 @@ def nodes(request):
 
 
 @api_view(['POST'])
-@permission_classes([AllowAny])
+@permission_classes([IsSuperAdmin])
 def cordon(request):
     """Cordon or uncordon a real node (mark (un)schedulable)."""
+    return Response({'ok': False, 'error': 'node actions are disabled: the database volume is pinned to one node, so draining it would take the whole platform down'}, status=403)
     node = request.data.get('node')
     action = request.data.get('action', 'cordon')  # 'cordon' | 'uncordon'
     if not node:
@@ -341,9 +345,10 @@ def cordon(request):
 
 
 @api_view(['POST'])
-@permission_classes([AllowAny])
+@permission_classes([IsSuperAdmin])
 def drain(request):
     """Really drain a node (evict pods). Runs in background; watch nodes poll for live eviction."""
+    return Response({'ok': False, 'error': 'node actions are disabled: the database volume is pinned to one node, so draining it would take the whole platform down'}, status=403)
     node = request.data.get('node')
     if not node:
         return Response({'ok': False, 'error': 'node required'}, status=200)
@@ -571,7 +576,7 @@ def _mem_to_mib(v):
 
 
 @api_view(['GET'])
-@permission_classes([AllowAny])
+@permission_classes([IsSuperAdmin])
 def cost_report(request):
     """
     AWS-equivalent cost for the tenants actually running on this node.
@@ -1051,7 +1056,7 @@ def cost_report(request):
 # terraform subcommand (`plan`) and refuses every mutating one by raising.
 # ===========================================================================
 @api_view(['GET'])
-@permission_classes([AllowAny])
+@permission_classes([IsSuperAdmin])
 def drift_report(request):
     from . import drift as drift_mod
 

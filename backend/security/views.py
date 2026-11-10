@@ -2,7 +2,7 @@ import os
 import shutil
 import subprocess
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import AllowAny
+from accounts.permissions import IsSuperAdmin
 from rest_framework.response import Response
 
 SCRIPT = os.path.expanduser('~/nexus/security/simulate_attack.sh')
@@ -11,7 +11,7 @@ FAIL2BAN_SOCK = '/var/run/fail2ban/fail2ban.sock'
 
 
 @api_view(['POST'])
-@permission_classes([AllowAny])
+@permission_classes([IsSuperAdmin])
 def simulate_attack(request):
     """Runs the REAL simulate_attack.sh against the honeypot on :2222.
     Real connection attempts -> honeypot logs -> fail2ban detects & bans ->
@@ -28,7 +28,7 @@ def simulate_attack(request):
 
 
 @api_view(['GET'])
-@permission_classes([AllowAny])
+@permission_classes([IsSuperAdmin])
 def status(request):
     """fail2ban ban counts for the honeypot jail.
 
@@ -118,7 +118,7 @@ def status(request):
 
 
 @api_view(['GET'])
-@permission_classes([AllowAny])
+@permission_classes([IsSuperAdmin])
 def posture(request):
     """Live status of the six defence layers rendered on /security.
 

@@ -2,7 +2,7 @@ import json
 import shlex
 import subprocess
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import AllowAny
+from accounts.permissions import IsSuperAdmin
 from rest_framework.response import Response
 
 # read-only commands only. Anything not here is refused.
@@ -28,7 +28,7 @@ def _run(args, timeout=12):
 
 
 @api_view(['GET'])
-@permission_classes([AllowAny])
+@permission_classes([IsSuperAdmin])
 def list_containers(request):
     """Real `docker ps` + `docker stats`, merged into cards."""
     stats = {}
@@ -72,7 +72,7 @@ def list_containers(request):
 
 
 @api_view(['POST'])
-@permission_classes([AllowAny])
+@permission_classes([IsSuperAdmin])
 def exec_command(request):
     """Runs ONLY whitelisted read-only commands. Everything else is refused."""
     raw = (request.data.get('command') or '').strip()
