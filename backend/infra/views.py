@@ -437,12 +437,16 @@ PROM_URL = os.environ.get('NEXUS_PROM_URL', 'http://10.43.187.234:9090')
 # `terraform import`). Both are caught by drift signal 1 if forgotten. Verify
 # against the cluster, never against this file:
 #     kubectl get ns | grep tenant-
-REAL_TENANTS = ['tilak', 'pratap', 'dinesh', 'paveen', 'vinay']
+def _tenant_schemas():
+    """Tenant schemas from the database (the registry), never a hardcoded list.
+    Raises on a database error so the caller reports it instead of showing an empty comparison."""
+    from tenants.models import Tenant
+    return sorted(Tenant.objects.exclude(schema_name='public').values_list('schema_name', flat=True))
 # torn down; metrics outlive the namespace. umbrella was deleted 2026-08-03
 # through the UI's type-to-confirm delete flow — a clean teardown (namespace,
 # Django row and Postgres schema all gone), unlike the older demo tenants that
 # left orphan schemas behind.
-EXCLUDED_TENANTS = ['coldtest', 'restoretest', 'umbrella']
+EXCLUDED_TENANTS = []  # tenants come from the registry; deleted tenants are not in it
 
 EGRESS_NOTE = (
     'Egress is NOT in any total. Per-tenant byte counts exist '
@@ -547,7 +551,7 @@ def _declared_requests():
         if not ns.startswith('tenant-'):
             continue
         schema = ns[len('tenant-'):]
-        if schema not in REAL_TENANTS:            # H13
+        if schema not in _tenant_schemas():            # H13
             continue
         replicas = item['spec'].get('replicas') or 0
         cpu_m = mem_mi = 0
@@ -599,6 +603,12 @@ def cost_report(request):
                          'error': 'could not load aws_prices.json: %s' % e}, status=200)
 
     # ---- LIVE: measured usage -------------------------------------------
+    try:
+        REAL_TENANTS = _tenant_schemas()
+    except Exception as e:
+        return Response({'ok': False, 'stage': 'database', 'error': 'could not read the tenant registry: %s' % e}, status=200)
+    if not REAL_TENANTS:
+        return Response({'ok': False, 'stage': 'no-tenants', 'error': 'No tenants exist yet, so there is nothing to compare. Deploy a tenant first.'}, status=200)
     ns_filter = '|'.join('tenant-%s' % t for t in REAL_TENANTS)   # H13, explicit
     try:
         cpu = _prom_by_namespace(

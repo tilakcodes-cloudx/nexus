@@ -16,7 +16,6 @@
     "",
     "Refresh procedure is in _refresh_commands below."
   ],
-
   "snapshot": {
     "fetched_at": "2026-08-03",
     "fetched_by": "manual, via the commands in _refresh_commands",
@@ -32,13 +31,11 @@
       "note": "ECB reference rate via Frankfurter. An assumption like any other -- shown on the page so a reader can redo the arithmetic at their own rate."
     }
   },
-
   "_refresh_commands": {
     "ec2": "curl -s --compressed 'https://b0.p.awsstatic.com/pricing/2.0/meteredUnitMaps/ec2/USD/current/ec2-ondemand-without-sec-sel/Asia%20Pacific%20(Mumbai)/Linux/index.json'",
     "price_list_api": "curl -s --compressed 'https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/<SERVICE>/current/ap-south-1/index.json'  # SERVICE in AmazonECS AmazonRDS AWSELB AmazonEKS AWSDataTransfer",
     "note": "Responses are gzipped -- --compressed is required or json.load fails on byte 0x8b."
   },
-
   "sources": {
     "ec2": {
       "url": "https://b0.p.awsstatic.com/pricing/2.0/meteredUnitMaps/ec2/USD/current/ec2-ondemand-without-sec-sel/Asia%20Pacific%20(Mumbai)/Linux/index.json",
@@ -77,51 +74,123 @@
       "publication_date": "2025-07-15"
     }
   },
-
   "ec2_ondemand_linux_usd_hr": {
     "_source": "ec2",
     "ap-south-1": {
-      "t4g.nano":   { "price": 0.0028, "vcpu": 2, "mem_gib": 0.5 },
-      "t4g.micro":  { "price": 0.0056, "vcpu": 2, "mem_gib": 1 },
-      "t4g.small":  { "price": 0.0112, "vcpu": 2, "mem_gib": 2 },
-      "t4g.medium": { "price": 0.0224, "vcpu": 2, "mem_gib": 4 },
-      "t4g.large":  { "price": 0.0448, "vcpu": 2, "mem_gib": 8 },
-      "t4g.xlarge": { "price": 0.0896, "vcpu": 4, "mem_gib": 16 },
-      "t3.micro":   { "price": 0.0112, "vcpu": 2, "mem_gib": 1 },
-      "m7g.large":  { "price": 0.0583, "vcpu": 2, "mem_gib": 8 }
+      "t4g.nano": {
+        "price": 0.0028,
+        "vcpu": 2,
+        "mem_gib": 0.5
+      },
+      "t4g.micro": {
+        "price": 0.0056,
+        "vcpu": 2,
+        "mem_gib": 1
+      },
+      "t4g.small": {
+        "price": 0.0112,
+        "vcpu": 2,
+        "mem_gib": 2
+      },
+      "t4g.medium": {
+        "price": 0.0224,
+        "vcpu": 2,
+        "mem_gib": 4
+      },
+      "t4g.large": {
+        "price": 0.0448,
+        "vcpu": 2,
+        "mem_gib": 8
+      },
+      "t4g.xlarge": {
+        "price": 0.0896,
+        "vcpu": 4,
+        "mem_gib": 16
+      },
+      "t3.micro": {
+        "price": 0.0112,
+        "vcpu": 2,
+        "mem_gib": 1
+      },
+      "m7g.large": {
+        "price": 0.0583,
+        "vcpu": 2,
+        "mem_gib": 8
+      }
     },
     "us-east-1": {
-      "t4g.nano":   { "price": 0.0042, "vcpu": 2, "mem_gib": 0.5 },
-      "t4g.micro":  { "price": 0.0084, "vcpu": 2, "mem_gib": 1 },
-      "t4g.small":  { "price": 0.0168, "vcpu": 2, "mem_gib": 2 },
-      "t4g.medium": { "price": 0.0336, "vcpu": 2, "mem_gib": 4 },
-      "t3.micro":   { "price": 0.0104, "vcpu": 2, "mem_gib": 1 }
+      "t4g.nano": {
+        "price": 0.0042,
+        "vcpu": 2,
+        "mem_gib": 0.5
+      },
+      "t4g.micro": {
+        "price": 0.0084,
+        "vcpu": 2,
+        "mem_gib": 1
+      },
+      "t4g.small": {
+        "price": 0.0168,
+        "vcpu": 2,
+        "mem_gib": 2
+      },
+      "t4g.medium": {
+        "price": 0.0336,
+        "vcpu": 2,
+        "mem_gib": 4
+      },
+      "t3.micro": {
+        "price": 0.0104,
+        "vcpu": 2,
+        "mem_gib": 1
+      }
     },
     "_region_comparison_note": "Mumbai is NOT uniformly more expensive. t4g.nano is cheaper in Mumbai ($0.0028 vs $0.0042); t3.micro is dearer ($0.0112 vs $0.0104). Region choice cuts both ways -- say so rather than letting a reviewer discover it."
   },
-
   "fargate_usd": {
     "_source": "fargate",
     "region": "ap-south-1",
-    "arm": { "vcpu_hour": 0.02383, "gb_hour": 0.00261 },
-    "x86": { "vcpu_hour": 0.04256, "gb_hour": 0.0046550 },
+    "arm": {
+      "vcpu_hour": 0.02383,
+      "gb_hour": 0.00261
+    },
+    "x86": {
+      "vcpu_hour": 0.04256,
+      "gb_hour": 0.004655
+    },
     "ephemeral_storage_gb_hour": 0.000127,
     "min_task_vcpu": 0.25,
     "min_task_gb": 0.5,
     "billing_note": "Per-second billing with a 1-minute minimum (Linux). The 0.25 vCPU floor is 2.5x NEXUS's 100m-per-tenant request, so on this platform the FLOOR sets the bill, not the declared spec."
   },
-
   "rds_postgresql_usd_hr": {
     "_source": "rds",
     "region": "ap-south-1",
-    "db.t4g.micro": { "single_az": 0.021, "multi_az": 0.042, "vcpu": 2, "mem_gib": 1 },
-    "db.t4g.small": { "single_az": 0.042, "multi_az": 0.084, "vcpu": 2, "mem_gib": 2 },
-    "db.t3.micro":  { "single_az": 0.026, "multi_az": 0.052, "vcpu": 2, "mem_gib": 1 },
-    "storage_gp3_usd_gb_month": { "single_az": 0.131, "multi_az": 0.262 },
+    "db.t4g.micro": {
+      "single_az": 0.021,
+      "multi_az": 0.042,
+      "vcpu": 2,
+      "mem_gib": 1
+    },
+    "db.t4g.small": {
+      "single_az": 0.042,
+      "multi_az": 0.084,
+      "vcpu": 2,
+      "mem_gib": 2
+    },
+    "db.t3.micro": {
+      "single_az": 0.026,
+      "multi_az": 0.052,
+      "vcpu": 2,
+      "mem_gib": 1
+    },
+    "storage_gp3_usd_gb_month": {
+      "single_az": 0.131,
+      "multi_az": 0.262
+    },
     "backup_beyond_free_usd_gb_month": 0.095,
     "az_note": "Single-AZ is already a downgrade from the AWS default and is what these models use, to avoid inflating the AWS side. Multi-AZ doubles it. NEXUS offers neither -- see the availability panel."
   },
-
   "alb_usd": {
     "_source": "alb",
     "region": "ap-south-1",
@@ -130,26 +199,39 @@
     "lcu_definition": "1 LCU = 25 new connections/s, 3,000 active connections/min, 1 GB/hour processed, or 1,000 rule evaluations/s. Billed on the single highest dimension.",
     "lcu_note": "At NEXUS's measured traffic (<=10 requests per tenant per WEEK, all synthetic) LCU consumption rounds to zero. The ALB line below is therefore the IDLE charge -- the cost of the load balancer existing, not of traffic through it."
   },
-
   "eks_usd": {
     "_source": "eks",
     "region": "ap-south-1",
-    "control_plane_cluster_hour": 0.10,
+    "control_plane_cluster_hour": 0.1,
     "line_item_note": "Always shown as its own line, never folded into compute. At $73.00/mo it is larger than the entire compute bill in Model A."
   },
-
   "data_transfer_out_usd_gb": {
     "_source": "data_transfer",
     "region": "ap-south-1",
     "tiers": [
-      { "from_gb": 0,      "to_gb": 10240,  "price": 0.1093 },
-      { "from_gb": 10240,  "to_gb": 51200,  "price": 0.0850 },
-      { "from_gb": 51200,  "to_gb": 153600, "price": 0.0820 },
-      { "from_gb": 153600, "to_gb": null,   "price": 0.0800 }
+      {
+        "from_gb": 0,
+        "to_gb": 10240,
+        "price": 0.1093
+      },
+      {
+        "from_gb": 10240,
+        "to_gb": 51200,
+        "price": 0.085
+      },
+      {
+        "from_gb": 51200,
+        "to_gb": 153600,
+        "price": 0.082
+      },
+      {
+        "from_gb": 153600,
+        "to_gb": null,
+        "price": 0.08
+      }
     ],
     "not_modelled_note": "Egress is NOT included in any model total. NEXUS has no trustworthy byte counts -- traefik_service_responses_bytes_total inherits every defect of the request counters (near-zero synthetic traffic, series destroyed on reboot, 1-week retention). Pricing egress off unusable data would be worse than omitting it. Omission is stated on the page rather than hidden."
   },
-
   "free_tier": {
     "_source": "free_tier",
     "changed_on": "2025-07-15",
@@ -176,23 +258,22 @@
     },
     "honesty_note": "Both cases are rendered side by side. Silently picking the one that favours NEXUS is the exact failure mode this file exists to prevent."
   },
-
   "nexus_side_inputs": {
-    "_README": "Supplied by the platform owner, 2026-08-03. These are NOT measured by any exporter on this node -- they are declared inputs, and the page labels them as such.",
+    "_README": "Supplied by the platform owner, 2026-11-10 (hardware cost, electricity rate). Power draw is an ASSUMPTION. These are declared inputs, not measurements, and the page labels them as such.",
     "hardware": {
-      "capital_cost_inr": 15000,
-      "description": "Repurposed old laptop (Dell Latitude 3490, i3-7020U, 4 threads, 7.1 GiB RAM), not bought new for this project",
+      "capital_cost_inr": 40000,
+      "description": "Two college servers (orca, orca1), about Rs 20,000 each",
       "amortisation_months": 24,
       "amortisation_rationale": "24 months is the remaining service life a reasonable person would assign to already-used consumer hardware carrying a production pilot. Longer flatters NEXUS, shorter penalises it; 24 is stated so a reader can substitute their own.",
-      "monthly_inr": 625,
-      "monthly_inr_math": "15000 / 24 = 625"
+      "monthly_inr": 1667,
+      "monthly_inr_math": "40000 / 24 = 1667"
     },
     "electricity": {
-      "tariff_inr_per_kwh_low": 6,
+      "tariff_inr_per_kwh_low": 8,
       "tariff_inr_per_kwh_high": 8,
-      "tariff_basis": "BESCOM domestic slab placeholder",
-      "assumed_draw_watts": 25,
-      "assumed_draw_basis": "ASSUMPTION, not a measurement. No power telemetry exists on this node -- node-exporter is currently DOWN, and even when up it reports no wattage. 25 W is a mid-range figure for an idle-to-light-load 15W-TDP laptop (i3-7020U). Substitute a measured figure the moment one exists.",
+      "tariff_basis": "Rs 8 per unit, supplied by the platform owner. The college tariff is not confirmed.",
+      "assumed_draw_watts": 80,
+      "assumed_draw_basis": "ASSUMPTION, not a measurement. 40 W per machine x 2, a typical idle figure for desktop-class hardware. No power telemetry exists on these nodes. A plug-in power meter would replace this.",
       "estimated_note": "estimated, not measured"
     },
     "internet": {
