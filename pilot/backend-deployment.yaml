@@ -49,8 +49,6 @@ spec:
               value: ssmrvnexus.in
             - name: NEXUS_PROM_URL
               value: http://prometheus.monitoring.svc:9090
-            - name: NEXUS_PROM_URL
-              value: http://prometheus.monitoring.svc:9090
       serviceAccountName: nexus-backend
       imagePullSecrets:
         - name: ghcr-secret
