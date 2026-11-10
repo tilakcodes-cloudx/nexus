@@ -122,8 +122,8 @@ export default function NodesPage() {
       <div className="wrap">
         <div className="eyebrow"><b>06 /</b>PHYSICAL NODES</div>
         <h1 className="title">The real cluster.</h1>
-        <p className="lead">Every node below is a real machine reported by <code>kubectl get nodes</code>. Cordon marks a node unschedulable; drain evicts its pods for real.</p>
-        <div className={'banner ' + (live ? 'live' : 'demo')}>{live ? `\u25CF live \u00b7 ${nodeCount} real node${nodeCount !== 1 ? 's' : ''} from kubectl` : '\u25CF waiting for backend /api/infra/nodes\u2026'}</div>
+        <p className="lead">Every node below is a real machine reported by <code>kubectl get nodes</code>. Node actions are switched off on this deployment: the database volume lives on one node, so draining it would take the platform down.</p>
+        <div className={'banner ' + (live ? 'live' : 'demo')}>{live ? `\u25CF live \u00b7 ${nodeCount} real node${nodeCount !== 1 ? 's' : ''} from kubectl` : '\u25CF cannot read nodes: kubectl failed or the API refused the request'}</div>
 
         {nodeCount === 1 && (
           <div className="note"><div className="ic">🧠</div><div>

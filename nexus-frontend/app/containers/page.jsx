@@ -90,7 +90,7 @@ export default function ContainersPage() {
     const echo = (h) => { const d = document.createElement('div'); d.innerHTML = h; tb.appendChild(d); tb.scrollTop = tb.scrollHeight; };
     run.current = async (v) => {
       const cmd = (v || '').trim(); const inp = document.getElementById('con-input'); if (inp) inp.value = '';
-      echo(`<div class="cmd"><span class="p">nexus@master</span>:<span class="pp">~</span>$ ${cmd.replace(/</g, '&lt;')}</div>`);
+      echo(`<div class="cmd"><span class="p">kubectl</span><span class="pp"></span>$ ${cmd.replace(/</g, '&lt;')}</div>`);
       if (!cmd) return;
       const res = await containersExec(cmd);
       const d = res.data || {};
@@ -113,13 +113,13 @@ export default function ContainersPage() {
       <Nav active="Containers" />
       <div className="wrap">
         <div className="eyebrow"><b>04 /</b>CONTAINER TOPOLOGY</div>
-        <h1 className="title">Real containers. Real shell.</h1>
-        <p className="lead">Every card below is a live container from <code>docker ps</code> on the server. Don't trust the UI \u2014 drop into the shell and ask the cluster yourself.</p>
-        <div className={'banner ' + (live ? 'live' : 'demo')}>{live ? '\u25CF live \u00b7 real docker ps + docker stats' : '\u25CF waiting for backend /api/containers/list\u2026'}</div>
+        <h1 className="title">Real pods. Read-only shell.</h1>
+        <p className="lead">Every card below is a pod from <code>kubectl get pods -A</code> on the cluster. Don't trust the UI \u2014 drop into the shell and ask the cluster yourself.</p>
+        <div className={'banner ' + (live ? 'live' : 'demo')}>{live ? '\u25CF live \u00b7 real pods from kubectl' : '\u25CF waiting for backend /api/containers/list\u2026'}</div>
 
         <div className="grid">
           <div className="panel">
-            <div className="ph"><div className="t">RUNNING CONTAINERS \u00b7 <b>docker ps</b></div><div className="cnt">{containers.length} live</div></div>
+            <div className="ph"><div className="t">PODS \u00b7 <b>kubectl get pods -A</b></div><div className="cnt">{containers.length} live</div></div>
             <div className="clist">
               {containers.length === 0 && <div style={{ color: 'var(--dim)', fontFamily: 'JetBrains Mono', fontSize: 12, padding: 18 }}>No containers reported yet.</div>}
               {containers.map((c, i) => (
@@ -130,7 +130,7 @@ export default function ContainersPage() {
                     <div className="img">{c.image}</div>
                     <div className="bars">
                       <div className="bar cpu"><div className="bl">CPU {c.cpu}</div><div className="track"><div className="fill" style={{ width: pctNum(c.cpu) + '%' }} /></div></div>
-                      <div className="bar mem"><div className="bl">MEM {c.mem}</div><div className="track"><div className="fill" style={{ width: pctNum(c.mem) + '%' }} /></div></div>
+                      <div className="bar mem"><div className="bl">MEM {c.memuse}</div><div className="track"><div className="fill" style={{ width: pctNum(c.mem) + '%' }} /></div></div>
                     </div>
                   </div>
                   <div className="r"><div className="port">{c.ports}</div><div className="st">{c.status}</div></div>
@@ -140,15 +140,15 @@ export default function ContainersPage() {
           </div>
 
           <div className="panel term">
-            <div className="tbar"><div className="dots"><i /><i /><i /></div><div className="ttl">nexus@master:~ \u00b7 zsh</div><div className="safe">READ-ONLY</div></div>
+            <div className="tbar"><div className="dots"><i /><i /><i /></div><div className="ttl">kubectl \u00b7 read-only</div><div className="safe">READ-ONLY</div></div>
             <div className="tbody" id="con-tbody">
               <div className="d">NEXUS Shell \u00b7 real commands, read-only safety.</div>
               <div className="d">Type <span style={{ color: '#22E0FF' }}>help</span> for allowed commands.</div>
             </div>
-            <div className="tin"><span className="p">nexus@master:~$</span>
-              <input id="con-input" autoComplete="off" spellCheck="false" placeholder="docker ps, kubectl get pods -A\u2026" onKeyDown={(e) => { if (e.key === 'Enter') run.current(e.currentTarget.value); }} /></div>
+            <div className="tin"><span className="p">kubectl$</span>
+              <input id="con-input" autoComplete="off" spellCheck="false" placeholder="kubectl get pods -A, kubectl top nodes, help" onKeyDown={(e) => { if (e.key === 'Enter') run.current(e.currentTarget.value); }} /></div>
             <div className="chips">
-              {['docker ps', 'docker stats', 'kubectl get pods -A', 'kubectl get nodes', 'kubectl top nodes', 'kubectl get hpa -A', 'help'].map((c) => (
+              {['kubectl get pods -A', 'kubectl get nodes', 'kubectl top nodes', 'kubectl get hpa -A', 'help'].map((c) => (
                 <div className="chip" key={c} onClick={() => run.current(c)}>\u25B8 {c}</div>
               ))}
             </div>

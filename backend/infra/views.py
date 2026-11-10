@@ -325,6 +325,9 @@ def nodes(request):
                     'status': p['status'].get('phase', 'Unknown'),
                 })
 
+    if not out:
+        err = ((gn.stderr or '').strip() if gn else '') or 'kubectl returned no nodes or did not run'
+        return Response({'ok': False, 'error': err, 'nodes': [], 'node_count': 0}, status=502)
     return Response({'nodes': out, 'node_count': len(out)})
 
 
