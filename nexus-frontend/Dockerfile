@@ -9,6 +9,9 @@ ARG NEXT_PUBLIC_API_BASE
 ENV NEXT_PUBLIC_API_BASE=$NEXT_PUBLIC_API_BASE
 RUN test -n "$NEXT_PUBLIC_API_BASE" || (echo 'ERROR: pass --build-arg NEXT_PUBLIC_API_BASE=<api url>' && exit 1)
 RUN npm run build
+# The runner stage copies /app/public, but git does not track empty directories,
+# so a fresh clone has none. Create it so the COPY cannot fail.
+RUN mkdir -p /app/public
 
 FROM node:20-slim AS runner
 WORKDIR /app

@@ -1,8 +1,10 @@
 import { getToken, logout } from './auth';
 
-export const API_BASE =
-  (typeof process !== 'undefined' && process.env.NEXT_PUBLIC_API_BASE) ||
-  'http://192.168.31.100:8000';
+// Baked in at build time (the Dockerfile refuses to build without it). No fallback:
+// a silent default to another machine's LAN address is how the pilot ended up
+// depending on orcab. Local dev must set NEXT_PUBLIC_API_BASE.
+export const API_BASE = process.env.NEXT_PUBLIC_API_BASE;
+if (!API_BASE) throw new Error('NEXT_PUBLIC_API_BASE is not set');
 
 // ------------------------------------------------------------
 // Central authed fetch. Every call in this file goes through here,
