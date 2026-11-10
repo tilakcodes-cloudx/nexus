@@ -149,7 +149,7 @@ export default function HeroPage() {
 
       <div className="heroNav" ref={refs.nav}>
         <div className="brand"><OrcaLogo size={38} /><div><div className="t1">NEXUS // ORCA 2.0</div><div className="t2">CLOUD PLATFORM</div></div></div>
-        <div className="status"><span className="d" />SYSTEMS ONLINE</div>
+        <div className="status"><span className="d" />SSMRV PILOT</div>
       </div>
 
       <div className="heroC" ref={refs.hero}>
@@ -165,7 +165,7 @@ export default function HeroPage() {
       <div className="storyC" ref={refs.story}>
         <div className="chapter">YOUR STORY BEGINS</div>
         <h1>Build your company.</h1>
-        <p>Name it. Deploy it. Watch a real isolated tenant assemble — database, pods, subdomain, security — live.</p>
+        <p>Name it. Deploy it. Watch a tenant get its own schema, pods and subdomain.</p>
         <button className="cta-big" onClick={startStory}>▸ Create your first tenant</button>
       </div>
 

@@ -4,6 +4,7 @@ import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import OrcaLogo from './OrcaLogo';
 import { getUser, logout } from '../lib/auth';
+import { API_BASE } from '../lib/api';
 
 // Platform-wide links — SUPER-ADMIN ONLY.
 const ADMIN_LINKS = [
@@ -22,14 +23,32 @@ const TENANT_LINKS = [
   { n: '01', label: 'My Site', href: '/my-site' },
 ];
 
+// Pages that need kubectl, Prometheus, fail2ban, Docker or Terraform on the host. The pilot
+// backend runs in a pod with none of those, so they cannot work here. Direct URLs still resolve.
+const PILOT_HIDDEN = new Set(['/infrastructure', '/containers', '/security', '/nodes', '/cost', '/drift']);
+
 export default function Nav({ active }) {
   const path = usePathname();
   const [user, setUser] = useState(null);
+  const [online, setOnline] = useState(null);
 
   useEffect(() => { setUser(getUser()); }, []);
 
+  // whoami returns 200 only if the API is up AND tenant resolution (the database) works.
+  // It says nothing about anything else.
+  useEffect(() => {
+    let off = false;
+    const ping = async () => {
+      try { const r = await fetch(`${API_BASE}/api/auth/whoami/`, { cache: 'no-store' }); if (!off) setOnline(r.ok); }
+      catch { if (!off) setOnline(false); }
+    };
+    ping();
+    const id = setInterval(ping, 30000);
+    return () => { off = true; clearInterval(id); };
+  }, []);
+
   const isSuper = user?.is_super_admin;
-  const links = isSuper ? ADMIN_LINKS : TENANT_LINKS;
+  const links = (isSuper ? ADMIN_LINKS : TENANT_LINKS).filter((l) => !PILOT_HIDDEN.has(l.href));
 
   return (
     <div className="nav">
@@ -42,19 +61,19 @@ export default function Nav({ active }) {
       </Link>
 
       <div className="navlinks">
-        {links.map((l) => (
+        {links.map((l, i) => (
           <Link
             key={l.label}
             href={l.href}
             className={active === l.label || path === l.href ? 'on' : ''}
           >
-            <b>{l.n}</b>
+            <b>{String(i + 1).padStart(2, '0')}</b>
             {l.label}
           </Link>
         ))}
         {isSuper && (
           <Link href="/orca" className={active === 'Orca' ? 'on' : ''}>
-            <b>08</b>Orca
+            <b>{String(links.length + 1).padStart(2, '0')}</b>Orca
           </Link>
         )}
       </div>
@@ -80,8 +99,8 @@ export default function Nav({ active }) {
           Logout
         </button>
         <div className="status">
-          <span className="d" />
-          SYSTEMS ONLINE
+          <span className="d" style={online === false ? { background: '#ff6b7f', boxShadow: '0 0 8px #ff6b7f' } : undefined} />
+          {online === null ? 'CHECKING' : online ? 'BACKEND REACHABLE' : 'BACKEND UNREACHABLE'}
         </div>
       </div>
     </div>

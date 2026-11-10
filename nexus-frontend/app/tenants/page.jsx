@@ -106,15 +106,15 @@ const CSS = `
 
 const PHASES = [
   { t: 'Provisioning Infrastructure', log: ['<span class="c">➜</span> POST /api/tenants/'] },
-  { t: 'Creating Tenant', log: ['<span class="v">CREATE SCHEMA</span> {sub} <span class="g">OK</span>'] },
-  { t: 'Creating Database', log: ['migrations · 17 applied <span class="g">OK</span>'] },
-  { t: 'Generating Docker Containers', log: ['image nexus/tenant:latest <span class="g">OK</span>'] },
+  { t: 'Creating Tenant', log: ['<span class="v">schema</span> {sub}'] },
+  { t: 'Creating Database', log: ['running migrations'] },
+  { t: 'Generating Docker Containers', log: ['platform default image'] },
   { t: 'Configuring Reverse Proxy', log: ['ingress {sub}.' + process.env.NEXT_PUBLIC_BASE_DOMAIN] },
-  { t: 'Creating Kubernetes Deployment', log: ['<span class="c">kubectl</span> ns <span class="v">tenant-{sub}</span> <span class="g">OK</span>'] },
-  { t: 'Starting Pods', log: ['pod {sub}-app-x1 <span class="c">Running</span>', 'pod {sub}-app-x2 <span class="c">Running</span>'] },
-  { t: 'Applying Security Policies', log: ['NetworkPolicy deny-by-default <span class="g">OK</span>'] },
-  { t: 'Generating Subdomain', log: ['cert-manager · TLS <span class="g">READY</span>'] },
-  { t: 'Deployment Complete', log: ['<span class="g">✓ TENANT LIVE</span>'] },
+  { t: 'Creating Kubernetes Deployment', log: ['namespace <span class="v">tenant-{sub}</span>'] },
+  { t: 'Requesting Pods', log: ['2 replicas requested'] },
+  { t: 'Applying Security Policies', log: ['network policy and resource quota'] },
+  { t: 'Generating Subdomain', log: ['<span class="d">public TLS is handled by Cloudflare</span>'] },
+  { t: 'Backend response', log: ['<span class="d">waiting for the backend</span>'] },
 ];
 
 // SEED — five fictional companies (Acme, Globex, Initech, Stark, Wayne) — was
@@ -192,7 +192,7 @@ export default function TenantsPage() {
   const [email, setEmail] = useState('admin@umbrella.com');
   const [color, setColor] = useState('#F43F5E');
   const [logo, setLogo] = useState('🛡️');
-  const [html, setHtml] = useState('<h1>Welcome to Umbrella Corp</h1><p>Our isolated tenant, live on NEXUS.</p>');
+  const [html, setHtml] = useState('<h1>Welcome to Umbrella Corp</h1><p>Our tenant, live on NEXUS.</p>');
   // ONLY ever holds what the API returned. Starts empty, never seeded — see
   // the SEED note above. [] means "the API said zero"; tenantsErr non-null
   // means "we could not ask", and those two must never render alike.
@@ -327,7 +327,7 @@ export default function TenantsPage() {
 
     let i = 0;
     const next = () => {
-      if (i >= PHASES.length) {
+      if (i >= PHASES.length - 1) {
         finish();
         return;
       }
@@ -336,6 +336,8 @@ export default function TenantsPage() {
       setTimeout(() => { setStep(i, 'done'); i++; next(); }, 400 + PHASES[i].log.length * 160);
     };
     const finish = async () => {
+      setStep(PHASES.length - 1, 'run');
+      logLine('<span class="d">waiting for the backend…</span>');
       const api = await apiPromise;
       // Take the status the backend actually returned. On a failed/unreached
       // call there is no status, so the card shows UNKNOWN — which is the
@@ -346,9 +348,11 @@ export default function TenantsPage() {
       // Prefer the logo the backend echoed back — that is proof it persisted.
       // Falling back to local `logo` keeps the optimistic card correct in demo
       // mode, where nothing was saved anywhere.
-      const newTenant = { n: name, s: sub, schema: api.data && api.data.schema_name, e: (api.data && api.data.logo) || logo, c: color, html, status: api.data && api.data.status };
-      setTenants((prev) => [newTenant, ...prev]);
-      if (api.ok) { setBackend('live'); logLine('<span class="g">✓ backend confirmed</span> · tenant persisted'); }
+      const esc = (x) => String(x).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+      const newTenant = { id: api.data && api.data.id, n: name, s: sub, schema: api.data && api.data.schema_name, e: (api.data && api.data.logo) || logo, c: color, html, status: api.data && api.data.status };
+      if (api.ok || !api.status) setTenants((prev) => [newTenant, ...prev]);
+      if (api.ok) { setStep(PHASES.length - 1, 'done'); setBackend('live'); logLine('<span class="g">✓ backend accepted</span> · schema ' + esc(newTenant.schema) + ' · status ' + esc(newTenant.status) + ' · pods take a minute to start'); }
+      else if (api.status) { logLine('<span class="d">✗ backend refused (HTTP ' + api.status + '): ' + esc(JSON.stringify(api.data || {}).slice(0, 240)) + '</span>'); }
       else { logLine('<span class="d">(demo mode — backend not reached, tenant added locally)</span>'); }
       setRunning(false);
     };
@@ -395,7 +399,7 @@ export default function TenantsPage() {
         </div>
 
         <div className="regHead">
-          <div className="t"><b>ISOLATED</b> · NOT IDENTICAL</div>
+          <div className="t"><b>TENANTS</b> · EACH WITH ITS OWN SCHEMA AND NAMESPACE</div>
           {/* The count must never be a number we did not get from the API.
               While checking, and when the call failed, it is an em-dash. */}
           <div className="count">{
@@ -433,7 +437,7 @@ export default function TenantsPage() {
                 <div><div className="nm">{t.n}</div><div className="sub">{t.s}</div></div></div>
               <div className="meta">
                 <span title={podCell(podCounts, t.schema).title}>PODS <b>{podCell(podCounts, t.schema).text}</b></span>
-                <span>SCHEMA <b>isolated</b></span><span>TLS <b>on</b></span>
+                
               </div>
               <div className={'st ' + statusUi(t.status).cls} title={statusUi(t.status).title}>
                 <i />{statusUi(t.status).label}
