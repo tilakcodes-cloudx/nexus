@@ -4,6 +4,11 @@ from django.utils import timezone
 
 from .k8s_provisioner import provision_tenant_namespace
 from . import image_scan
+from .k8s_provisioner import tenant_host
+import re
+
+SUBDOMAIN_RE = re.compile(r'^[a-z][a-z0-9]{1,29}$')
+RESERVED_SUBDOMAINS = frozenset({'public', 'app', 'api', 'www', 'admin', 'mail', 'nexus', 'default'})
 from rest_framework import serializers
 from .models import Tenant, Domain
 from accounts.models import TenantUser
@@ -62,6 +67,13 @@ class TenantSerializer(serializers.ModelSerializer):
         ]
 
     def validate_subdomain(self, value):
+        # Reject names that collide with the platform's own hostnames/schemas HERE, so a bad
+        # name fails validation (is_valid) before anything is created or provisioned.
+        _n = (value or '').lower().strip()
+        if _n in RESERVED_SUBDOMAINS or not SUBDOMAIN_RE.match(_n):
+            raise serializers.ValidationError(
+                '%r is not allowed. Use 2-30 lowercase letters or digits, starting with a '
+                'letter, and not one of: %s.' % (_n, ', '.join(sorted(RESERVED_SUBDOMAINS))))
         # Normalize only. Redeploy of an existing subdomain is allowed and is
         # handled as an upsert in create().
         return value.lower().strip()
@@ -139,6 +151,14 @@ class TenantSerializer(serializers.ModelSerializer):
         username = validated_data.pop('username', '') or ''
         password = validated_data.pop('password', '') or ''
         schema_name = subdomain.lower().strip()
+        # Names that collide with the platform's own hostnames or schemas: 'public' would
+        # take the platform tenant's redeploy path, 'api'/'app' collide with its Domain row
+        # and Ingress hosts. Checked before any row or schema is created.
+        if schema_name in RESERVED_SUBDOMAINS or not SUBDOMAIN_RE.match(schema_name):
+            raise serializers.ValidationError({'subdomain': (
+                '%r is not allowed. Use 2-30 lowercase letters or digits, starting '
+                'with a letter, and not one of: %s.'
+                % (schema_name, ', '.join(sorted(RESERVED_SUBDOMAINS))))})
 
         existing = Tenant.objects.filter(schema_name=schema_name).first()
 
@@ -217,12 +237,8 @@ class TenantSerializer(serializers.ModelSerializer):
             )
             # Internal domain (kept for backward compat) + REAL public domain.
             Domain.objects.get_or_create(
-                domain=f"{schema_name}.nexus.local", tenant=tenant,
+                domain=tenant_host(schema_name), tenant=tenant,
                 defaults={'is_primary': True},
-            )
-            Domain.objects.get_or_create(
-                domain=f"{schema_name}.orcanexus.online", tenant=tenant,
-                defaults={'is_primary': False},
             )
             # Create the tenant's login user (global table, linked to this tenant).
             if username and password and not TenantUser.objects.filter(username=username).exists():

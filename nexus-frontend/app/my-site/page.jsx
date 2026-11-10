@@ -91,7 +91,7 @@ export default function MySitePage() {
     // If this tenant already has a live site, load it so it can be edited.
     if (u.tenant) {
       setCompany(u.tenant);
-      setLiveUrl(`https://${u.tenant}.orcanexus.online`);
+      setLiveUrl(`https://${u.tenant}.${process.env.NEXT_PUBLIC_BASE_DOMAIN}`);
       getMySite().then((res) => {
         if (res.ok && res.data) {
           if (res.data.name) setCompany(res.data.name);
@@ -138,7 +138,7 @@ export default function MySitePage() {
     const api = await apiPromise;
     setRunning(false);
     if (api.ok || api.status === 201) {
-      setLiveUrl(`https://${sub}.orcanexus.online`);
+      setLiveUrl(`https://${sub}.${process.env.NEXT_PUBLIC_BASE_DOMAIN}`);
       setDeployError(null);
     } else {
       // Real failure. Do NOT claim the site is live.
@@ -160,7 +160,7 @@ export default function MySitePage() {
       <div className="wrap">
         <div className="eyebrow"><b>01 /</b>YOUR SPACE ON NEXUS</div>
         <h1 className="title">Launch your site.</h1>
-        <p className="lead">Give your company a name, design your page, and deploy. Your site goes live at your own subdomain on <code>orcanexus.online</code> — real infrastructure, reachable by anyone, in seconds.</p>
+        <p className="lead">Give your company a name, design your page, and deploy. Your site goes live at your own subdomain on <code>{process.env.NEXT_PUBLIC_BASE_DOMAIN}</code> — real infrastructure, reachable by anyone, in seconds.</p>
 
         <div className="grid">
           {/* ---- left: the builder ---- */}
@@ -168,7 +168,7 @@ export default function MySitePage() {
             <div className="field">
               <label>Company name</label>
               <input value={company} onChange={(e) => setCompany(e.target.value)} placeholder="e.g. Acme Labs" />
-              <div className="subprev"><span className="dot" />{sub}.orcanexus.online</div>
+              <div className="subprev"><span className="dot" />{sub}.{process.env.NEXT_PUBLIC_BASE_DOMAIN}</div>
             </div>
 
             <div className="toggle">

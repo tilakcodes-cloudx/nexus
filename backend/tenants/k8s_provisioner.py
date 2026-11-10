@@ -85,9 +85,25 @@ TENANT_RUN_AS_UID = 10101
 QUOTA_POD_SLACK = 5
 
 
+def tenant_base_domain():
+    """Domain tenants are served under (NEXUS_BASE_DOMAIN). No default on purpose:
+    a silent fallback to another deployment's domain is how hostnames go wrong."""
+    d = os.environ.get("NEXUS_BASE_DOMAIN", "").strip().strip(".")
+    if not d:
+        raise RuntimeError("NEXUS_BASE_DOMAIN is not set")
+    return d
+
+
+def tenant_host(schema_name):
+    return f"{schema_name}.{tenant_base_domain()}"
+
+
 def get_k8s_clients():
     """Load kubeconfig and return API clients we need."""
-    config.load_kube_config()  # reads ~/.kube/config
+    try:
+        config.load_incluster_config()   # inside a pod: the ServiceAccount token
+    except config.ConfigException:
+        config.load_kube_config()        # on a workstation: ~/.kube/config
     return client.CoreV1Api(), client.AppsV1Api(), client.AutoscalingV2Api(), client.NetworkingV1Api(), client.CustomObjectsApi()
 
 
@@ -606,70 +622,17 @@ def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str
     except ApiException as e:
         if e.status != 409:
             raise
-    # 4.5 Certificate — cert-manager watches this and generates a real TLS cert + secret
-    certificate = {
-        "apiVersion": "cert-manager.io/v1",
-        "kind": "Certificate",
-        "metadata": {
-            "name": f"{schema_name}-tls",
-            "namespace": namespace_name,
-        },
-        "spec": {
-            "secretName": f"{schema_name}-tls-secret",
-            "dnsNames": [f"{schema_name}.nexus.local"],
-            "issuerRef": {
-                "name": "nexus-selfsigned-issuer",
-                "kind": "ClusterIssuer",
-            },
-        },
-    }
-    try:
-        custom_api.create_namespaced_custom_object(
-            group="cert-manager.io",
-            version="v1",
-            namespace=namespace_name,
-            plural="certificates",
-            body=certificate,
-        )
-    except ApiException as e:
-        if e.status != 409:
-            raise
-
-    # 5. Ingress — routes {subdomain}.nexus.local to this tenant's Service
+    # Tenant TLS is terminated at the Cloudflare edge (wildcard -> tunnel -> Traefik, plain
+    # HTTP), so no cert-manager Certificate and no tls block. One host per tenant.
     ingress = client.V1Ingress(
         metadata=client.V1ObjectMeta(
             name=f"{schema_name}-ingress",
             namespace=namespace_name,
         ),
         spec=client.V1IngressSpec(
-            tls=[
-                client.V1IngressTLS(
-                    hosts=[f"{schema_name}.nexus.local"],
-                    secret_name=f"{schema_name}-tls-secret",
-                )
-            ],
             rules=[
                 client.V1IngressRule(
-                    host=f"{schema_name}.nexus.local",
-                    http=client.V1HTTPIngressRuleValue(
-                        paths=[
-                            client.V1HTTPIngressPath(
-                                path="/",
-                                path_type="Prefix",
-                                backend=client.V1IngressBackend(
-                                    service=client.V1IngressServiceBackend(
-                                        name=f"{schema_name}-svc",
-                                        port=client.V1ServiceBackendPort(number=80),
-                                    )
-                                ),
-                            )
-                        ]
-                    ),
-                ),
-                # Public subdomain — Cloudflare terminates TLS at the edge and
-                # forwards plain HTTP to Traefik, so this host needs no cluster cert.
-                client.V1IngressRule(
-                    host=f"{schema_name}.orcanexus.online",
+                    host=tenant_host(schema_name),
                     http=client.V1HTTPIngressRuleValue(
                         paths=[
                             client.V1HTTPIngressPath(

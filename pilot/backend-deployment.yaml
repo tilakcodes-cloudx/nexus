@@ -45,6 +45,9 @@ spec:
               value: postgres
             - name: DB_PORT
               value: "5432"
+            - name: NEXUS_BASE_DOMAIN
+              value: ssmrvnexus.in
+      serviceAccountName: nexus-backend
       imagePullSecrets:
         - name: ghcr-secret
       restartPolicy: Always

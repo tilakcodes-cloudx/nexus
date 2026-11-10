@@ -109,7 +109,7 @@ const PHASES = [
   { t: 'Creating Tenant', log: ['<span class="v">CREATE SCHEMA</span> {sub} <span class="g">OK</span>'] },
   { t: 'Creating Database', log: ['migrations · 17 applied <span class="g">OK</span>'] },
   { t: 'Generating Docker Containers', log: ['image nexus/tenant:latest <span class="g">OK</span>'] },
-  { t: 'Configuring Reverse Proxy', log: ['ingress {sub}.orcanexus.online'] },
+  { t: 'Configuring Reverse Proxy', log: ['ingress {sub}.' + process.env.NEXT_PUBLIC_BASE_DOMAIN] },
   { t: 'Creating Kubernetes Deployment', log: ['<span class="c">kubectl</span> ns <span class="v">tenant-{sub}</span> <span class="g">OK</span>'] },
   { t: 'Starting Pods', log: ['pod {sub}-app-x1 <span class="c">Running</span>', 'pod {sub}-app-x2 <span class="c">Running</span>'] },
   { t: 'Applying Security Policies', log: ['NetworkPolicy deny-by-default <span class="g">OK</span>'] },
@@ -250,7 +250,7 @@ export default function TenantsPage() {
     }
   };
 
-  const sub = (name.toLowerCase().trim().split(/\s+/)[0].replace(/[^a-z0-9]/g, '') || 'tenant') + '.orcanexus.online';
+  const sub = (name.toLowerCase().trim().split(/\s+/)[0].replace(/[^a-z0-9]/g, '') || 'tenant') + '.' + process.env.NEXT_PUBLIC_BASE_DOMAIN;
 
   useEffect(() => {
     (async () => {
@@ -264,7 +264,7 @@ export default function TenantsPage() {
         // overwrite, not be skipped.
         setTenants(res.data.map((t) => ({
           id: t.id, schema: t.schema_name,
-          n: t.name, s: (t.subdomain || t.schema_name || 'tenant') + '.orcanexus.online',
+          n: t.name, s: (t.subdomain || t.schema_name || 'tenant') + '.' + process.env.NEXT_PUBLIC_BASE_DOMAIN,
           // Was hardcoded '🏢' — that, plus the value never being sent, is
           // what made the picker look broken. Falls back to the building only
           // when the backend genuinely has nothing (pre-migration rows).
