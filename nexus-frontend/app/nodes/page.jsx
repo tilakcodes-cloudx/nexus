@@ -128,7 +128,7 @@ export default function NodesPage() {
         {nodeCount === 1 && (
           <div className="note"><div className="ic">🧠</div><div>
             <div className="t">Single-node cluster — here's the honest picture.</div>
-            <div className="p">This runs on <b>one real node</b> (the server). Kubernetes' self-healing across machines needs <b>two or more nodes</b>: drain node A and the scheduler automatically recreates its pods on node B \u2014 zero downtime. With one node, draining evicts pods to <b>Pending</b> (nowhere to go) until you uncordon. The mechanism shown here is real; the migration target is what a second machine would add.</div>
+            <div className="p">This cluster normally has two nodes. When only one reports, pods from the missing node are rescheduled onto it where resources allow. Anything pinned to the missing node, such as the database volume, stays unavailable until it returns.</div>
           </div></div>
         )}
 
@@ -141,13 +141,13 @@ export default function NodesPage() {
               return (
                 <div className={'node ' + state} key={n.name}>
                   <div className="top">
-                    <div className="dev" dangerouslySetInnerHTML={{ __html: i === 0 ? DEV.server : DEV.laptop }} />
+                    <div className="dev" dangerouslySetInnerHTML={{ __html: (n.roles || '').includes('control-plane') ? DEV.server : DEV.laptop }} />
                     <div className={'badge ' + (!n.ready ? 'nr' : n.cordoned ? 'cord' : 'ready')}><i />{!n.ready ? 'NOTREADY' : n.cordoned ? 'CORDONED' : 'READY'}</div>
                   </div>
                   <div className="nm">{n.name}</div>
                   <div className="meta">{n.roles} · {n.kubelet}</div>
                   <div className="kpis">
-                    <div className="kpi"><div className="k">Pods</div><div className="v">{running}</div></div>
+                    <div className="kpi"><div className="k">Running pods</div><div className="v">{running}</div></div>
                     <div className="kpi"><div className="k">CPU</div><div className="v">{n.cpu_pct}%</div></div>
                     <div className="kpi"><div className="k">Mem</div><div className="v">{n.mem_pct}%</div></div>
                     <div className="kpi"><div className="k">Cores</div><div className="v">{n.cores}</div></div>
