@@ -62,9 +62,12 @@ ALLOWED_HOSTS = [
     '.nexus.local',        # bare domain + tenant subdomains, LAN/dev
     '192.168.31.131',      # this host, wlp2s0 (primary route address)
     '192.168.31.100',      # this host, second address on wlp2s0
+    '.ssmrvnexus.in',      # SSMRV pilot: bare domain + every tenant subdomain
     'localhost',
     '127.0.0.1',
 ]
+
+CSRF_TRUSTED_ORIGINS = ['https://api.ssmrvnexus.in']
 
 # Application definition
 SHARED_APPS = [
@@ -166,8 +169,9 @@ STATIC_URL = 'static/'
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
-# CORS - dev only, tighten before any public exposure
-CORS_ALLOW_ALL_ORIGINS = True
+# CORS - the pilot dashboard is the only browser origin that calls this API.
+CORS_ALLOW_ALL_ORIGINS = False
+CORS_ALLOWED_ORIGINS = ['https://app.ssmrvnexus.in']
 ASGI_APPLICATION = "nexus_core.asgi.application"
 
 CHANNEL_LAYERS = {

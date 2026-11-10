@@ -48,9 +48,20 @@ spec:
                   key: DB_PASSWORD
             - name: PGDATA
               value: /var/lib/postgresql/data/pgdata
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "nexus", "-d", "nexus", "-h", "127.0.0.1"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 3
           volumeMounts:
             - name: pgdata
               mountPath: /var/lib/postgresql/data
+      # gosu (used when the container starts as root) spins at ~100% CPU under k3s's
+      # containerd and never starts postgres, so run as the postgres uid directly.
+      securityContext:
+        runAsUser: 999
+        runAsGroup: 999
       restartPolicy: Always
       terminationGracePeriodSeconds: 30
       volumes:
