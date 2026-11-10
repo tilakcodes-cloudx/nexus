@@ -415,10 +415,10 @@ export default function TenantsPage() {
             3. live + empty  - a REAL answer. Zero is not a failure.
             4. live + N>0    - the cards                                      */}
         {backend === 'checking' ? (
-          <div className="regempty">Checking the tenant registry\u2026</div>
+          <div className="regempty">Checking the tenant registry…</div>
         ) : tenantsErr ? (
           <div className="regfail">
-            <b>Cannot list tenants.</b> This is not a report that there are none \u2014
+            <b>Cannot list tenants.</b> This is not a report that there are none —
             the registry could not be reached, so the number of tenants is unknown.
             <div className="why">{tenantsErr}</div>
           </div>
@@ -426,7 +426,7 @@ export default function TenantsPage() {
           <div className="regempty">
             <b>No tenants yet.</b>
             <div className="why">The registry is empty. Deploy one with the form above and
-            it will appear here \u2014 this panel shows only what the backend actually returns.</div>
+            it will appear here — this panel shows only what the backend actually returns.</div>
           </div>
         ) : (
         <div className="tenants">

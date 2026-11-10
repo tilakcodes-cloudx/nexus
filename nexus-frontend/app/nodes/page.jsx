@@ -127,7 +127,7 @@ export default function NodesPage() {
 
         {nodeCount === 1 && (
           <div className="note"><div className="ic">🧠</div><div>
-            <div className="t">Single-node cluster \u2014 here's the honest picture.</div>
+            <div className="t">Single-node cluster — here's the honest picture.</div>
             <div className="p">This runs on <b>one real node</b> (the server). Kubernetes' self-healing across machines needs <b>two or more nodes</b>: drain node A and the scheduler automatically recreates its pods on node B \u2014 zero downtime. With one node, draining evicts pods to <b>Pending</b> (nowhere to go) until you uncordon. The mechanism shown here is real; the migration target is what a second machine would add.</div>
           </div></div>
         )}
@@ -145,7 +145,7 @@ export default function NodesPage() {
                     <div className={'badge ' + (!n.ready ? 'nr' : n.cordoned ? 'cord' : 'ready')}><i />{!n.ready ? 'NOTREADY' : n.cordoned ? 'CORDONED' : 'READY'}</div>
                   </div>
                   <div className="nm">{n.name}</div>
-                  <div className="meta">{n.roles} \u00b7 {n.kubelet}</div>
+                  <div className="meta">{n.roles} · {n.kubelet}</div>
                   <div className="kpis">
                     <div className="kpi"><div className="k">Pods</div><div className="v">{running}</div></div>
                     <div className="kpi"><div className="k">CPU</div><div className="v">{n.cpu_pct}%</div></div>

@@ -114,12 +114,12 @@ export default function ContainersPage() {
       <div className="wrap">
         <div className="eyebrow"><b>04 /</b>CONTAINER TOPOLOGY</div>
         <h1 className="title">Real pods. Read-only shell.</h1>
-        <p className="lead">Every card below is a pod from <code>kubectl get pods -A</code> on the cluster. Don't trust the UI \u2014 drop into the shell and ask the cluster yourself.</p>
+        <p className="lead">Every card below is a pod from <code>kubectl get pods -A</code> on the cluster. Don't trust the UI — drop into the shell and ask the cluster yourself.</p>
         <div className={'banner ' + (live ? 'live' : 'demo')}>{live ? '\u25CF live \u00b7 real pods from kubectl' : '\u25CF waiting for backend /api/containers/list\u2026'}</div>
 
         <div className="grid">
           <div className="panel">
-            <div className="ph"><div className="t">PODS \u00b7 <b>kubectl get pods -A</b></div><div className="cnt">{containers.length} live</div></div>
+            <div className="ph"><div className="t">PODS · <b>kubectl get pods -A</b></div><div className="cnt">{containers.length} live</div></div>
             <div className="clist">
               {containers.length === 0 && <div style={{ color: 'var(--dim)', fontFamily: 'JetBrains Mono', fontSize: 12, padding: 18 }}>No containers reported yet.</div>}
               {containers.map((c, i) => (
@@ -140,16 +140,16 @@ export default function ContainersPage() {
           </div>
 
           <div className="panel term">
-            <div className="tbar"><div className="dots"><i /><i /><i /></div><div className="ttl">kubectl \u00b7 read-only</div><div className="safe">READ-ONLY</div></div>
+            <div className="tbar"><div className="dots"><i /><i /><i /></div><div className="ttl">kubectl · read-only</div><div className="safe">READ-ONLY</div></div>
             <div className="tbody" id="con-tbody">
-              <div className="d">NEXUS Shell \u00b7 real commands, read-only safety.</div>
+              <div className="d">NEXUS Shell · real commands, read-only safety.</div>
               <div className="d">Type <span style={{ color: '#22E0FF' }}>help</span> for allowed commands.</div>
             </div>
             <div className="tin"><span className="p">kubectl$</span>
               <input id="con-input" autoComplete="off" spellCheck="false" placeholder="kubectl get pods -A, kubectl top nodes, help" onKeyDown={(e) => { if (e.key === 'Enter') run.current(e.currentTarget.value); }} /></div>
             <div className="chips">
               {['kubectl get pods -A', 'kubectl get nodes', 'kubectl top nodes', 'kubectl get hpa -A', 'help'].map((c) => (
-                <div className="chip" key={c} onClick={() => run.current(c)}>\u25B8 {c}</div>
+                <div className="chip" key={c} onClick={() => run.current(c)}>▸ {c}</div>
               ))}
             </div>
           </div>
