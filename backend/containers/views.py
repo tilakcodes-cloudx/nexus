@@ -7,14 +7,12 @@ from rest_framework.response import Response
 
 # read-only commands only. Anything not here is refused.
 ALLOWED = {
-    'docker ps', 'docker ps -a', 'docker stats --no-stream', 'docker images',
     'kubectl get pods -A', 'kubectl get pods', 'kubectl get nodes',
     'kubectl get hpa -A', 'kubectl get svc -A', 'kubectl get ns',
     'kubectl top nodes', 'kubectl top pods -A',
     'whoami', 'uptime', 'hostname', 'date', 'ls',
 }
 ALIASES = {
-    'docker stats': 'docker stats --no-stream',
     'kubectl get pods -a': 'kubectl get pods -A',
     'k get pods': 'kubectl get pods -A',
 }
@@ -30,45 +28,38 @@ def _run(args, timeout=12):
 @api_view(['GET'])
 @permission_classes([IsSuperAdmin])
 def list_containers(request):
-    """Real `docker ps` + `docker stats`, merged into cards."""
-    stats = {}
-    st = _run(['docker', 'stats', '--no-stream', '--format', '{{json .}}'])
-    if st and st.returncode == 0:
-        for line in st.stdout.strip().splitlines():
-            try:
-                d = json.loads(line)
-                stats[d.get('Name', '')] = {'cpu': d.get('CPUPerc', '-'), 'mem': d.get('MemPerc', '-'), 'memuse': d.get('MemUsage', '-')}
-            except Exception:
-                pass
-
+    """Every pod in the cluster as a card: `kubectl get pods -A` for state, `kubectl top pods -A` for usage."""
+    usage = {}
+    top = _run(['kubectl', 'top', 'pods', '-A', '--no-headers'])
+    if top and top.returncode == 0:
+        for line in top.stdout.strip().splitlines():
+            parts = line.split()
+            if len(parts) >= 4:
+                usage[(parts[0], parts[1])] = {'cpu': parts[2], 'memuse': parts[3]}
+    ps = _run(['kubectl', 'get', 'pods', '-A', '-o', 'json'])
+    if ps is None or ps.returncode != 0:
+        err = ps.stderr.strip() if ps is not None else 'kubectl did not run'
+        return Response({'ok': False, 'containers': [], 'count': 0, 'error': err})
     containers = []
-    ps = _run(['docker', 'ps', '--format', '{{json .}}'])
-    if ps and ps.returncode == 0:
-        for line in ps.stdout.strip().splitlines():
-            try:
-                d = json.loads(line)
-                name = d.get('Names', '')
-                s = stats.get(name, {})
-                containers.append({
-                    'id': (d.get('ID', '') or '')[:12],
-                    'name': name,
-                    'image': d.get('Image', ''),
-                    'status': d.get('Status', ''),
-                    'state': d.get('State', 'running'),
-                    'ports': d.get('Ports', '') or '-',
-                    'cpu': s.get('cpu', '-'),
-                    'mem': s.get('mem', '-'),
-                    'memuse': s.get('memuse', '-'),
-                })
-            except Exception:
-                pass
-    ok = ps is not None and ps.returncode == 0
-    err = None
-    if not ok and ps is not None:
-        err = ps.stderr.strip()
-        if 'permission denied' in (err or '').lower():
-            err = 'docker permission denied for this user (add to docker group, or run uvicorn as a docker-capable user)'
-    return Response({'ok': ok, 'containers': containers, 'count': len(containers), 'error': err})
+    for p in json.loads(ps.stdout).get('items', []):
+        ns, name = p['metadata']['namespace'], p['metadata']['name']
+        phase = p['status'].get('phase', 'Unknown')
+        cs = p['status'].get('containerStatuses') or []
+        u = usage.get((ns, name), {})
+        containers.append({
+            'id': name[-12:],
+            'name': '%s/%s' % (ns, name),
+            'image': ', '.join(c['image'] for c in p['spec'].get('containers', [])),
+            'status': '%s, %d/%d ready, %d restarts' % (
+                phase, sum(1 for c in cs if c.get('ready')), len(cs), sum(c.get('restartCount', 0) for c in cs)),
+            'state': phase.lower(),
+            'ports': '-',
+            'node': p['spec'].get('nodeName', '-'),
+            'cpu': u.get('cpu', '-'),
+            'mem': '-',
+            'memuse': u.get('memuse', '-'),
+        })
+    return Response({'ok': True, 'containers': containers, 'count': len(containers), 'error': None})
 
 
 @api_view(['POST'])
