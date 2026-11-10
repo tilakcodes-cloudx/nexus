@@ -155,29 +155,13 @@ export default function NodesPage() {
                   <div className="podwrap">
                     {n.pods.slice(0, 24).map((p) => <div className={'orb' + (p.status === 'Pending' ? ' pending' : '')} key={p.ns + p.name} style={{ '--d': (4 + (p.name.length % 4)) + 's' }} title={`${p.ns}/${p.name} \u00b7 ${p.status}`} />)}
                   </div>
-                  <div className="acts">
-                    <button className={'nbtn ' + (n.cordoned ? 'go' : 'warn')} onClick={() => api.current.cordon(n.name, n.cordoned)}>{n.cordoned ? '\u2713 Uncordon' : '\u23F8 Cordon'}</button>
-                    <button className="nbtn danger" onClick={() => api.current.drain(n.name)}>\u2913 Drain</button>
-                  </div>
                 </div>
               );
             })}
           </div>
         </div>
 
-        <div className="external">
-          <div className="extcard">
-            <div className="ph">📱</div>
-            <div><div className="nm">iPhone \u00b7 iSH</div><div className="sub">External \u00b7 Attacker (not a cluster node)</div></div>
-          </div>
-          <div className="extlink"><span className="line" />brute-force \u2192</div>
-          <div className="extcard" style={{ borderColor: 'rgba(74,222,128,.35)' }}>
-            <div className="ph" style={{ borderColor: 'rgba(74,222,128,.4)' }}>🛡️</div>
-            <div><div className="nm">Honeypot :2222</div><div className="sub" style={{ color: '#a3f5c0' }}>fail2ban guards the perimeter</div></div>
-          </div>
-        </div>
-
-        <div className="log" id="nod-log"><div className="l d ph">Real cluster \u00b7 cordon or drain a node to see Kubernetes react.</div></div>
+        <div className="log" id="nod-log"><div className="l d ph">Node actions are switched off on this deployment.</div></div>
       </div>
     </div>
   );

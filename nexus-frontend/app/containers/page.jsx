@@ -129,8 +129,8 @@ export default function ContainersPage() {
                     <div className="nm"><span className="dot" />{c.name}</div>
                     <div className="img">{c.image}</div>
                     <div className="bars">
-                      <div className="bar cpu"><div className="bl">CPU {c.cpu}</div><div className="track"><div className="fill" style={{ width: pctNum(c.cpu) + '%' }} /></div></div>
-                      <div className="bar mem"><div className="bl">MEM {c.memuse}</div><div className="track"><div className="fill" style={{ width: pctNum(c.mem) + '%' }} /></div></div>
+                      <div className="bar cpu"><div className="bl">CPU {c.cpu}{c.cpu_pct == null ? ' · no limit set' : ' · ' + c.cpu_pct + '% of limit'}</div><div className="track"><div className="fill" style={{ width: (c.cpu_pct || 0) + '%' }} /></div></div>
+                      <div className="bar mem"><div className="bl">MEM {c.memuse}{c.mem_pct == null ? ' · no limit set' : ' · ' + c.mem_pct + '% of limit'}</div><div className="track"><div className="fill" style={{ width: (c.mem_pct || 0) + '%' }} /></div></div>
                     </div>
                   </div>
                   <div className="r"><div className="port">{c.ports}</div><div className="st">{c.status}</div></div>

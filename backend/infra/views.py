@@ -71,6 +71,10 @@ def metrics(request):
                 tenants.setdefault(schema, {'schema': schema, 'namespace': ns, 'pods': []})
                 tenants[schema]['pods'].append(entry)
 
+    if not nodes or gp is None or gp.returncode != 0:
+        bad = gn if (not nodes or gn is None or gn.returncode != 0) else gp
+        err = ((bad.stderr or '').strip() if bad else '') or 'kubectl returned no data or did not run'
+        return Response({'ok': False, 'error': err}, status=502)
     cpu_avg = round(sum(n['cpu_pct'] for n in nodes) / len(nodes)) if nodes else 0
     mem_avg = round(sum(n['mem_pct'] for n in nodes) / len(nodes)) if nodes else 0
     nodes_ready = sum(1 for n in nodes if n['ready'])

@@ -25,6 +25,21 @@ def _run(args, timeout=12):
         return None
 
 
+def _cpu_m(v):
+    v = str(v)
+    if v.endswith('n'): return float(v[:-1]) / 1e6
+    if v.endswith('u'): return float(v[:-1]) / 1e3
+    if v.endswith('m'): return float(v[:-1])
+    return float(v) * 1000
+
+
+def _mem_mi(v):
+    v = str(v)
+    for suf, k in (('Ki', 1 / 1024), ('Mi', 1), ('Gi', 1024), ('Ti', 1048576), ('K', 1000 / 1048576), ('M', 1e6 / 1048576), ('G', 1e9 / 1048576)):
+        if v.endswith(suf): return float(v[:-len(suf)]) * k
+    return float(v) / 1048576
+
+
 @api_view(['GET'])
 @permission_classes([IsSuperAdmin])
 def list_containers(request):
@@ -46,6 +61,19 @@ def list_containers(request):
         phase = p['status'].get('phase', 'Unknown')
         cs = p['status'].get('containerStatuses') or []
         u = usage.get((ns, name), {})
+        try:
+            cpu_use = _cpu_m(u['cpu']); mem_use = _mem_mi(u['memuse'])
+        except Exception:
+            cpu_use = mem_use = None
+        cl = [(c.get('resources') or {}).get('limits', {}).get('cpu') for c in p['spec'].get('containers', [])]
+        ml = [(c.get('resources') or {}).get('limits', {}).get('memory') for c in p['spec'].get('containers', [])]
+        try:
+            cpu_lim = sum(_cpu_m(x) for x in cl) if cl and all(cl) else None
+            mem_lim = sum(_mem_mi(x) for x in ml) if ml and all(ml) else None
+        except Exception:
+            cpu_lim = mem_lim = None
+        cpu_pct = round(min(100, cpu_use * 100 / cpu_lim), 1) if cpu_use is not None and cpu_lim else None
+        mem_pct = round(min(100, mem_use * 100 / mem_lim), 1) if mem_use is not None and mem_lim else None
         containers.append({
             'id': name[-12:],
             'name': '%s/%s' % (ns, name),
@@ -54,6 +82,8 @@ def list_containers(request):
                 phase, sum(1 for c in cs if c.get('ready')), len(cs), sum(c.get('restartCount', 0) for c in cs)),
             'state': phase.lower(),
             'ports': '-',
+            'cpu_pct': cpu_pct,
+            'mem_pct': mem_pct,
             'node': p['spec'].get('nodeName', '-'),
             'cpu': u.get('cpu', '-'),
             'mem': '-',
