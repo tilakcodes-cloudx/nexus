@@ -196,6 +196,7 @@ export default function TenantsPage() {
   const [appPort, setAppPort] = useState('8080');
   const [healthPath, setHealthPath] = useState('/');
   const [envText, setEnvText] = useState('');
+  const [wantDb, setWantDb] = useState(false);
   const [html, setHtml] = useState('<h1>Welcome to Umbrella Corp</h1><p>Our tenant, live on NEXUS.</p>');
   // ONLY ever holds what the API returned. Starts empty, never seeded — see
   // the SEED note above. [] means "the API said zero"; tenantsErr non-null
@@ -329,7 +330,7 @@ export default function TenantsPage() {
     // fire the real backend call in parallel (non-blocking for the animation)
     const env = {};
     for (const line of envText.split('\n')) { const t = line.trim(); if (!t) continue; const i = t.indexOf('='); if (i > 0) env[t.slice(0, i).trim()] = t.slice(i + 1); }
-    const apiPromise = createTenant({ name, admin_email: email, theme_color: color, logo, subdomain: shortSub, site_html: html, image: image.trim(), container_port: parseInt(appPort, 10), health_path: healthPath.trim() || '/', env });
+    const apiPromise = createTenant({ name, admin_email: email, theme_color: color, logo, subdomain: shortSub, site_html: html, image: image.trim(), container_port: parseInt(appPort, 10), health_path: healthPath.trim() || '/', env, database: wantDb });
 
     let i = 0;
     const next = () => {
@@ -396,6 +397,7 @@ export default function TenantsPage() {
               <div className="field"><label>App port (1024-65535)</label><input className="mono" value={appPort} onChange={(e) => setAppPort(e.target.value)} /></div>
               <div className="field"><label>Health check path</label><input className="mono" value={healthPath} onChange={(e) => setHealthPath(e.target.value)} /></div>
               <div className="field"><label>Environment variables, one NAME=value per line (not for secrets)</label><textarea value={envText} onChange={(e) => setEnvText(e.target.value)} /></div>
+              <div className="field"><label><input type="checkbox" checked={wantDb} onChange={(e) => setWantDb(e.target.checked)} style={{ width: 'auto', marginRight: 8 }} />Give my app a Postgres database (credentials are injected as DATABASE_URL, PGHOST, PGUSER, PGPASSWORD)</label></div>
             </>)}
             <div className="field"><label>Subdomain</label><input className="mono" value={sub} readOnly /></div>
             <button className="deploy" disabled={running} onClick={deploy}>{running ? '▸ DEPLOYING…' : '▸ DEPLOY TENANT'}</button>
