@@ -321,7 +321,16 @@ export default function CostPage() {
         {/* ---------- H8: AVAILABILITY ---------- */}
         <div className="sec">
           <div className="sech"><h2>What the AWS price includes that this does not</h2><span className="chip live">LIVE</span><span className="hid">H8</span></div>
-          {A.ok ? (
+          {A.ok && A.mode === 'current' ? (
+            <div className="avail">
+              <div className="mono" style={{ fontSize: 10, letterSpacing: '.16em', color: 'var(--dim)', textTransform: 'uppercase' }}>current node status (no uptime history yet)</div>
+              <div className="grid">
+                {A.nodes.map((n) => (<div className="g" key={n.name}><div className="k">{n.name}</div><div className="v">{n.ready ? 'Ready' : 'NOT READY'}</div></div>))}
+              </div>
+              <div className="stmt">{A.statement}</div>
+              <div className="note">Source: <span className="mono">{A.source}</span>. An availability percentage will appear once enough history has been recorded.</div>
+            </div>
+          ) : A.ok ? (
             <div className="avail">
               <div className="mono" style={{ fontSize: 10, letterSpacing: '.16em', color: 'var(--dim)', textTransform: 'uppercase' }}>
                 measured availability of this node
@@ -342,7 +351,7 @@ export default function CostPage() {
                 For contrast, the RDS line above is priced <b>Single-AZ</b> — already a
                 downgrade from the AWS default — to avoid inflating the AWS side. Multi-AZ
                 would double it. NEXUS offers neither Single-AZ nor Multi-AZ redundancy;
-                it offers one laptop.
+                it offers two servers in one site.
               </div>
             </div>
           ) : (

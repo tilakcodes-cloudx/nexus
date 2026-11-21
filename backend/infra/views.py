@@ -482,61 +482,20 @@ def _prom_by_namespace(query):
 
 
 def _boot_history():
-    """
-    Real availability, from the journal — the H8 input.
-
-    `journalctl --list-boots` needs no sudo. The RTC-stale trap documented in
-    CLAUDE.md is handled: some boots report a start time from months earlier
-    because the clock is read before NTP corrects it. Those rows are clamped to
-    the previous boot's end rather than dropped, so the downtime they represent
-    is counted as zero instead of as a negative gap.
-    """
-    r = subprocess.run(['journalctl', '--list-boots', '--no-pager'],
-                       capture_output=True, text=True, timeout=20)
-    if r.returncode != 0:
-        raise RuntimeError('journalctl failed: %s' % r.stderr.strip()[:200])
-
-    pat = re.compile(r'\s*(-?\d+)\s+(\S+)\s+'
-                     r'(\w{3} [\d-]+ [\d:]+ \w+)\s+(\w{3} [\d-]+ [\d:]+ \w+)\s*$')
-    rows = []
-    for line in r.stdout.strip().splitlines():
-        m = pat.match(line)
-        if not m:
-            continue
-        fmt = '%a %Y-%m-%d %H:%M:%S %Z'
-        rows.append((int(m.group(1)),
-                     datetime.datetime.strptime(m.group(3), fmt),
-                     datetime.datetime.strptime(m.group(4), fmt)))
-    if not rows:
-        raise RuntimeError('journalctl --list-boots returned no parseable rows')
-
-    rows.sort(key=lambda x: x[0])
-    clean, stale = [], 0
-    for idx, start, end in rows:
-        if clean and start < clean[-1][2]:
-            stale += 1
-            clean.append((idx, clean[-1][2], end))   # clamp; RTC read before NTP
-        else:
-            clean.append((idx, start, end))
-
-    span = clean[-1][2] - clean[0][1]
-    up = sum((e - s for _, s, e in clean), datetime.timedelta())
-    span_h = span.total_seconds() / 3600.0
-    up_h = up.total_seconds() / 3600.0
-
-    return {
-        'window_start': clean[0][1].isoformat(),
-        'window_end': clean[-1][2].isoformat(),
-        'span_hours': round(span_h, 1),
-        'span_days': span.days,
-        'uptime_hours': round(up_h, 1),
-        'downtime_hours': round(span_h - up_h, 1),
-        'availability_pct': round(up_h / span_h * 100, 2) if span_h else None,
-        'boots': len(clean),
-        'rtc_stale_clamped': stale,
-        'mean_uptime_hours_per_boot': round(up_h / len(clean), 1),
-        'source': 'journalctl --list-boots (no sudo required)',
-    }
+    """Cluster node readiness from kubectl. The backend pod has no journal, so there is no
+    boot history here and no availability percentage is claimed."""
+    r = _kubectl(['get', 'nodes', '-o', 'json'], timeout=15)
+    if not r or r.returncode != 0:
+        raise RuntimeError('kubectl get nodes failed: %s' % ((r.stderr.strip()[:200]) if r else 'no result'))
+    nodes = []
+    for it in json.loads(r.stdout).get('items', []):
+        c = [x for x in it['status'].get('conditions', []) if x['type'] == 'Ready']
+        nodes.append({'name': it['metadata']['name'],
+                      'ready': bool(c and c[0]['status'] == 'True'),
+                      'since': c[0].get('lastTransitionTime') if c else None})
+    if not nodes:
+        raise RuntimeError('kubectl returned no nodes')
+    return {'mode': 'current', 'nodes': nodes, 'source': 'kubectl get nodes (current state only; no uptime history is recorded yet)'}
 
 
 def _declared_requests():
@@ -920,7 +879,7 @@ def cost_report(request):
     except Exception as e:
         avail = {'ok': False, 'error': str(e)}
     avail['statement'] = ("AWS's price includes an SLA. NEXUS's price does not — "
-                          "this runs on a single laptop with no redundancy.")
+                          "this runs on two servers with no SLA and no multi-site redundancy.")
 
     # ---- PARTIAL: what exists but must not drive cost --------------------
     try:
@@ -1015,9 +974,7 @@ def cost_report(request):
         'tenant_filter': {
             'counted': REAL_TENANTS,
             'excluded': EXCLUDED_TENANTS,
-            'why': 'Explicit allowlist, not a tenant- prefix match. coldtest and '
-                   'restoretest were torn down but their Prometheus series outlive '
-                   'the namespaces; a prefix match would inflate every aggregate.',
+            'why': 'Tenants come from the registry, not a hardcoded list. Only tenants that exist now are counted.',
         },
         'live': {
             'tenants': tenants,
