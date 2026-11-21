@@ -8,3 +8,8 @@ spec:
     - from:
         - podSelector: {}
       ports: [{port: 5432, protocol: TCP}]
+    # Tenants that opted into a database. The namespace label is the only gate: namespaceSelector
+    # alone, no podSelector, so there is nothing to AND.
+    - from:
+        - namespaceSelector: {matchLabels: {nexus-db-client: "true"}}
+      ports: [{port: 5432, protocol: TCP}]

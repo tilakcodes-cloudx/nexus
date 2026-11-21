@@ -57,6 +57,13 @@ class TenantViewSet(viewsets.ModelViewSet):
             steps.append({'step': 'users', 'ok': False, 'detail': str(e)})
 
         try:
+            from .tenant_db import drop_tenant_db
+            _had = drop_tenant_db(schema)
+            steps.append({'step': 'app database', 'ok': True, 'detail': 'dropped' if _had else 'none'})
+        except Exception as e:
+            steps.append({'step': 'app database', 'ok': False, 'detail': str(e)})
+
+        try:
             tenant.delete(force_drop=True)  # drops the Postgres schema too
             steps.append({'step': 'schema', 'ok': True, 'detail': f'schema {schema} dropped'})
         except Exception as e:

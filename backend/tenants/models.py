@@ -52,6 +52,8 @@ class Tenant(TenantMixin):
     health_path = models.CharField(max_length=200, default="/")
     # NOT a secret store: stored in this row and in the Deployment spec.
     env = models.JSONField(default=dict, blank=True)
+    # Opt-in: a Postgres role + schema for the tenant's app (see tenant_db.py). Create-only.
+    database = models.BooleanField(default=False)
 
     # ---- B3: the image scan gate's record of what it admitted ----------------
     # The digest-pinned reference actually deployed — the exact bytes Trivy

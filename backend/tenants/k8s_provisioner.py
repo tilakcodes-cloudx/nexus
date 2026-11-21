@@ -267,7 +267,7 @@ def ensure_tenant_isolation(core_v1, networking_v1, namespace_name: str, schema_
     return result
 
 
-def build_tenant_deployment(schema_name: str, html_hash: str, image: str = None, port: int = None, health_path: str = '/', env: dict = None):
+def build_tenant_deployment(schema_name: str, html_hash: str, image: str = None, port: int = None, health_path: str = '/', env: dict = None, database: bool = False):
     """
     Build the tenant Deployment. PURE — constructs and returns the object, talks
     to nothing. Extracted from provision_tenant_namespace() on 2026-08-04 so the
@@ -389,6 +389,7 @@ def build_tenant_deployment(schema_name: str, html_hash: str, image: str = None,
                             # never serves a stale cached layer under a reused tag.
                             image_pull_policy="Always",
                             env=[client.V1EnvVar(name=k, value=str(v)) for k, v in sorted((env or {}).items())] or None,
+                            env_from=([client.V1EnvFromSource(secret_ref=client.V1SecretEnvSource(name=f"{schema_name}-db"))] if database else None),
                             ports=[client.V1ContainerPort(
                                 container_port=(port or TENANT_CONTAINER_PORT), name="http",
                             )],
@@ -506,7 +507,7 @@ def spawn_service_rollout(schema_name: str):
     return proc
 
 
-def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str = None, port: int = None, health_path: str = '/', env: dict = None):
+def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str = None, port: int = None, health_path: str = '/', env: dict = None, database: bool = False):
     """
     Creates a real Kubernetes namespace + Deployment + Service for a tenant.
     This is what makes 'Deploying containers... Starting pods...' real.
@@ -516,7 +517,7 @@ def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str
 
     # 1. Create the namespace — this is the real isolation boundary
     ns_body = client.V1Namespace(
-        metadata=client.V1ObjectMeta(name=namespace_name, labels={"nexus-tenant": schema_name})
+        metadata=client.V1ObjectMeta(name=namespace_name, labels={"nexus-tenant": schema_name, **({"nexus-db-client": "true"} if database else {})})
     )
     try:
         core_v1.create_namespace(ns_body)
@@ -550,11 +551,28 @@ def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str
         else:
             raise
 
+    # 1.7 Per-tenant database (opt-in). The password exists only in a Secret in this namespace.
+    #     A redeploy finds the role already there and leaves the Secret alone, so a running pod
+    #     never has its password rotated underneath it.
+    if database:
+        from . import tenant_db
+        _pw = tenant_db.ensure_role(schema_name)
+        if _pw:
+            _sec = client.V1Secret(metadata=client.V1ObjectMeta(name=f"{schema_name}-db", namespace=namespace_name),
+                                   type="Opaque", string_data=tenant_db.secret_data(schema_name, _pw))
+            try:
+                core_v1.create_namespaced_secret(namespace=namespace_name, body=_sec)
+            except ApiException as e:
+                if e.status == 409:
+                    core_v1.replace_namespaced_secret(name=f"{schema_name}-db", namespace=namespace_name, body=_sec)
+                else:
+                    raise
+
     # 2. Create a Deployment — the actual pods for this tenant
     deployment_name = f"{schema_name}-app"
     # Falsy image -> TENANT_IMAGE, so a tenant provisioned before this parameter
     # existed emits exactly the spec it always did.
-    deployment = build_tenant_deployment(schema_name, html_hash, image=image, port=port, health_path=health_path, env=env)
+    deployment = build_tenant_deployment(schema_name, html_hash, image=image, port=port, health_path=health_path, env=env, database=database)
     try:
         apps_v1.create_namespaced_deployment(namespace=namespace_name, body=deployment)
     except ApiException as e:

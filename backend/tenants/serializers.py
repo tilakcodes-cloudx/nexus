@@ -62,7 +62,7 @@ class TenantSerializer(serializers.ModelSerializer):
             'id', 'schema_name', 'name', 'admin_email',
             'theme_color', 'logo', 'country', 'status', 'created_on',
             'subdomain', 'site_html', 'username', 'password', 'image',
-            'container_port', 'health_path', 'env',
+            'container_port', 'health_path', 'env', 'database',
             # B3 verdict of record. Read-only: these are written by the scan
             # gate, never supplied by the caller — a client that could set
             # image_resolved could pin a digest nothing ever scanned, which is
@@ -222,7 +222,7 @@ class TenantSerializer(serializers.ModelSerializer):
                     'Tenant %r is currently on %r. Delete and recreate the '
                     'tenant to change its image.'
                     % (schema_name, existing.image or '<platform default>'))})
-            for _f in ('container_port', 'health_path', 'env'):
+            for _f in ('container_port', 'health_path', 'env', 'database'):
                 if _f in validated_data:
                     _new = validated_data.pop(_f)
                     if _new != getattr(existing, _f):
@@ -326,6 +326,7 @@ class TenantSerializer(serializers.ModelSerializer):
             port=tenant.container_port,
             health_path=tenant.health_path,
             env=tenant.env,
+            database=tenant.database,
         )
         tenant.status = "active"
         tenant.save(update_fields=["status"])

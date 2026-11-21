@@ -19,6 +19,11 @@ rules:
   - apiGroups: [""]
     resources: ["configmaps", "services", "resourcequotas"]
     verbs: ["create", "get", "patch", "update"]
+  # Write-only on Secrets (no get/list): the backend can store a tenant's database credentials
+  # but cannot read any secret back, including the platform's own.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "update"]
   - apiGroups: ["apps"]
     resources: ["deployments"]
     verbs: ["create", "get", "patch", "update"]
