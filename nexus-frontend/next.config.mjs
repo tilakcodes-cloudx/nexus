@@ -4,7 +4,7 @@ const nextConfig = {
   output: 'standalone',
   // Pages that need kubectl, Prometheus, fail2ban, Docker or Terraform on the host cannot work on the pilot.
   async redirects() {
-    return ['/infrastructure', '/security', '/drift']
+    return ['/security', '/drift']
       .map((source) => ({ source, destination: '/tenants', permanent: false }));
   },
 };

@@ -154,7 +154,7 @@ export default function InfrastructurePage() {
     const poll = async () => {
       const res = await infraMetrics();
       const m = (res.ok && res.data) ? res.data : { cpu_pct: 0, mem_pct: 0, pods_running: 0, nodes_ready: 0, tenants: [] };
-      lastMetrics = m; setLive(res.ok);
+      lastMetrics = m; setLive(!!(res.ok && m.tenants && m.tenants.length));
       if (res.ok && m.tenants) setTenantOptions(m.tenants.map((t) => t.schema));
       setv('vCpu', Math.round(m.cpu_pct) + '<small>%</small>'); setv('vMem', Math.round(m.mem_pct) + '<small>%</small>'); setv('vPods', m.pods_running);
       const vc = document.getElementById('vCpu'); if (vc) vc.style.color = m.cpu_pct > 50 ? '#F43F5E' : '#22E0FF';
@@ -185,7 +185,7 @@ export default function InfrastructurePage() {
       const c = clusterRef.current[schema]; if (c && c.orbs[pod]) { c.orbs[pod].phase = 'dying'; syncState(); }
       log(`<span class="r">\u2715 kubectl delete pod</span> -n ${ns} <span class="c">${pod}</span>`);
       const res = await killPod(ns, pod);
-      if (res.ok) { log('<span class="v">scheduler</span> detected missing replica \u00b7 recreating\u2026'); setTimeout(() => { poll(); log('<span class="g">\u2713 self-healed</span> \u00b7 Kubernetes rebuilt the pod <span class="d">\u2014 not me</span>'); }, 2400); }
+      if (res.ok) { log('pod deleted \u00b7 reading the pod list to confirm a replacement\u2026'); setTimeout(async () => { await poll(); const n = (lastMetrics.tenants.find((t) => t.schema === schema) || { pods: [] }).pods.filter((p) => p.status === 'Running').length; log('<span class="g">pod list re-read</span> \u00b7 ' + schema + ' has ' + n + ' running pod(s)'); }, 6000); }
       else { if (c && c.orbs[pod]) { c.orbs[pod].phase = 'live'; syncState(); } log('<span class="r">kill failed</span> \u00b7 ' + (res.error || 'error')); }
     };
     api.current.killOne = doKill;
@@ -201,14 +201,14 @@ export default function InfrastructurePage() {
       target = 5200;
       log(`<span class="c">\u26A1 launching load generator</span> against <span class="v">${schema}</span>-svc \u00b7 real traffic + requests climbing`);
       const res = await surgeTenant(schema, 70);
-      if (res.ok) { log('<span class="a">\u25B2 traffic flooding in</span> \u00b7 CPU rising \u2192 HPA will spawn pods (~30-60s)'); setTimeout(() => { surgingRef.current = null; target = 180; syncState(); log('<span class="g">\u2713 surge ended</span> \u00b7 requests fall \u00b7 HPA scales back to 2'); }, 75000); }
+      if (res.ok) { log('<span class="a">\u25B2 traffic flooding in</span> \u00b7 request sent \u00b7 the autoscaler adds pods only if average CPU passes 50%'); setTimeout(() => { surgingRef.current = null; target = 180; syncState(); log('<span class="d">surge window over</span> \u00b7 the load generator was set for 70s'); }, 75000); }
       else { surgingRef.current = null; target = 180; log('<span class="r">surge failed</span> \u00b7 ' + (res.error || 'error')); }
     };
     api.current.assign = async (schema, n) => {
       if (!schema) { log('<span class="a">pick a company to assign pods to</span>'); return; }
       log(`<span class="c">\u2795 assigning ${n} pods</span> to <span class="v">${schema}</span> \u00b7 raising capacity`);
       const res = await scaleTenant(schema, n);
-      if (res.ok) { log(`<span class="g">\u2713 ${schema} now holds ${n} pods</span> \u00b7 capacity guaranteed`); setTimeout(poll, 700); }
+      if (res.ok) { log(`<span class="g">\u2713 ${schema} minimum set to ${n} pods</span> \u00b7 the autoscaler may add more under load`); setTimeout(poll, 700); }
       else { log('<span class="r">assign failed</span> \u00b7 ' + (res.error || (res.data && res.data.error) || 'error')); }
     };
 
@@ -227,24 +227,20 @@ export default function InfrastructurePage() {
         <div className="toolbar">
           <div className="grp"><span className="lbl">Surge</span>
             <select className="tsel" value={surgeTarget} onChange={(e) => setSurgeTarget(e.target.value)}><option value="">tenant…</option>{tenantOptions.map((s) => <option key={s} value={s}>{s}</option>)}</select>
-            <button className="abtn surge" onClick={() => api.current.surge?.(surgeTarget)}>\u26A1 Surge</button>
+            <button className="abtn surge" onClick={() => api.current.surge?.(surgeTarget)}>⚡ Surge</button>
           </div>
           <div className="sep" />
           <div className="grp"><span className="lbl">Assign pods</span>
             <select className="tsel" value={assignTarget} onChange={(e) => setAssignTarget(e.target.value)}><option value="">company…</option>{tenantOptions.map((s) => <option key={s} value={s}>{s}</option>)}</select>
             <input className="num" type="number" min="1" max="20" value={assignN} onChange={(e) => setAssignN(Math.max(1, Math.min(20, +e.target.value || 1)))} />
-            <button className="abtn assign" onClick={() => api.current.assign?.(assignTarget, assignN)}>\u2795 Assign</button>
+            <button className="abtn assign" onClick={() => api.current.assign?.(assignTarget, assignN)}>➕ Assign</button>
           </div>
           <div className="sep" />
-          <button className="abtn kill" onClick={() => api.current.killRandom?.()}>\u2715 Kill random pod</button>
+          <button className="abtn kill" onClick={() => api.current.killRandom?.()}>✕ Kill random pod</button>
         </div>
 
-        <div className={'banner ' + (live ? 'live' : 'demo')}>{live ? '\u25CF live \u00b7 real cluster \u00b7 orbs are real pods' : '\u25CF demo mode \u00b7 backend not reachable yet'}</div>
+        <div className={'banner ' + (live ? 'live' : 'demo')}>{live ? '\u25CF live \u00b7 real cluster \u00b7 orbs are real pods' : '\u25CF no tenant pods to show \u00b7 deploy a tenant first (or the backend is unreachable)'}</div>
 
-        <div className="traffic">
-          <div className="thead"><div className="tt">LIVE TRAFFIC \u00b7 requests / sec<b>SIMULATED</b></div><div className="rps" id="rpsVal">180<small>req/s</small></div></div>
-          <svg id="rpsChart" preserveAspectRatio="none" />
-        </div>
 
         <div className="stats">
           <div className="stat"><div className="lab">Cluster CPU</div><div className="val" id="vCpu" style={{ color: '#22E0FF' }}>0<small>%</small></div></div>
@@ -263,7 +259,7 @@ export default function InfrastructurePage() {
                   {c.orbs.map((o) => (
                     <div className="orbwrap" style={orbStyle(o.name)} key={o.name}>
                       <div className={'orb ' + o.phase} onClick={() => o.phase !== 'dying' && api.current.killOne(c.schema, c.namespace, o.name)} title={o.name}>
-                        <span className="kx">\u2715</span>
+                        <span className="kx">✕</span>
                         <span className="lbl2">{o.cpu !== '-' ? o.cpu : ''}</span>
                         {o.phase === 'dying' && [0, 1, 2, 3, 4, 5, 6, 7].map((i) => <span className="shard" key={i} style={{ '--a': i * 45 + 'deg' }} />)}
                       </div>
