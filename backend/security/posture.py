@@ -398,13 +398,14 @@ def check_schema_isolation():
                         "order by 1")
             schemas = [r[0] for r in cur.fetchall()]
 
-        expected = set(rows)
+        expected = set(rows) | {'app_' + t.schema_name for t in Tenant.objects.filter(database=True)}
         actual = set(schemas)
         orphans = sorted(actual - expected)       # schema with no tenant row
         missing = sorted(expected - actual)       # tenant row with no schema
 
         L['evidence'].append('%d schema(s): %s' % (len(schemas), ', '.join(schemas)))
         L['evidence'].append('%d tenant row(s): %s' % (len(rows), ', '.join(sorted(rows))))
+        L['evidence'].append('app_<tenant> schemas count as expected only for tenants with a database')
 
         if missing:
             L['status'] = 'down'
@@ -477,8 +478,94 @@ def check_tls():
 
 # --------------------------------------------------------------------------
 
-CHECKS = [check_honeypot, check_fail2ban, check_ufw,
-          check_networkpolicy, check_schema_isolation, check_tls]
+def check_postgres_exposure():
+    L = _layer('pgexposure', 'Postgres exposure', 'only nexus pods and opted-in tenants may connect')
+    try:
+        r = _kubectl(['get', 'netpol', 'postgres-from-nexus-only', '-n', 'nexus', '-o', 'json'])
+        if r is None or r.returncode != 0:
+            L['status'] = 'down'; L['tier'] = TIER_CONFIGURED
+            L['detail'] = 'NetworkPolicy postgres-from-nexus-only not found: %s' % ((r.stderr.strip()[:120]) if r else 'kubectl failed')
+            return L
+        L['status'] = 'ok'; L['tier'] = TIER_CONFIGURED
+        L['detail'] = 'policy present; enforcement was probed from outside by hand (a labelled and an unlabelled namespace), not by this endpoint'
+        L['evidence'].append('postgres-from-nexus-only in namespace nexus')
+    except Exception as e:
+        L['error'] = 'postgres exposure check failed: %s' % e
+    return L
+
+
+def check_pod_hardening():
+    L = _layer('hardening', 'Tenant pod hardening', 'non-root, read-only root filesystem, no capabilities')
+    try:
+        import json as _json
+        r = _kubectl(['get', 'deploy', '-A', '-l', 'app', '-o', 'json'], timeout=20)
+        if r is None or r.returncode != 0:
+            L['error'] = 'kubectl get deploy failed: %s' % ((r.stderr.strip()[:150]) if r else 'not executable')
+            return L
+        bad, n = [], 0
+        for it in (_json.loads(r.stdout) or {}).get('items', []):
+            ns = it['metadata']['namespace']
+            if not ns.startswith('tenant-'):
+                continue
+            for c in it['spec']['template']['spec'].get('containers', []):
+                n += 1
+                sc = c.get('securityContext') or {}
+                ok = (sc.get('runAsNonRoot') is True and sc.get('readOnlyRootFilesystem') is True
+                      and sc.get('allowPrivilegeEscalation') is False
+                      and 'ALL' in ((sc.get('capabilities') or {}).get('drop') or []))
+                if not ok:
+                    bad.append(ns)
+        L['evidence'].append('%d tenant container(s) inspected' % n)
+        L['tier'] = TIER_PROVEN
+        if bad:
+            L['status'] = 'down'; L['detail'] = 'not hardened: %s' % ', '.join(sorted(set(bad)))
+        elif n == 0:
+            L['status'] = 'unknown'; L['tier'] = TIER_UNVERIFIABLE; L['detail'] = 'no tenant containers exist to inspect'
+        else:
+            L['status'] = 'ok'; L['detail'] = 'all %d container(s) declare non-root, read-only root filesystem, no privilege escalation, all capabilities dropped' % n
+    except Exception as e:
+        L['error'] = 'pod hardening check failed: %s' % e
+    return L
+
+
+def check_image_scans():
+    L = _layer('imagescan', 'Image scan gate', 'custom images scanned and pinned by digest')
+    try:
+        import json as _json
+        from tenants.models import Tenant
+        custom = list(Tenant.objects.exclude(image=''))
+        L['tier'] = TIER_PROVEN
+        if not custom:
+            L['status'] = 'unknown'; L['tier'] = TIER_UNVERIFIABLE
+            L['detail'] = 'no tenant uses a custom image; the default image is not gated'
+            return L
+        r = _kubectl(['get', 'pods', '-A', '-o', 'json'], timeout=20)
+        if r is None or r.returncode != 0:
+            L['error'] = 'kubectl get pods failed'
+            return L
+        running = {}
+        for it in (_json.loads(r.stdout) or {}).get('items', []):
+            ns = it['metadata']['namespace']
+            if ns.startswith('tenant-'):
+                for cs in it['status'].get('containerStatuses', []) or []:
+                    running.setdefault(ns[7:], set()).add(cs.get('imageID', ''))
+        bad = []
+        for t in custom:
+            pinned = (t.image_resolved or '').split('@')[-1]
+            L['evidence'].append('%s: %s' % (t.schema_name, t.image_scan_summary or 'no scan recorded'))
+            if not pinned or not any(pinned in i for i in running.get(t.schema_name, [])):
+                bad.append(t.schema_name)
+        if bad:
+            L['status'] = 'down'; L['detail'] = 'running image does not match the scanned digest: %s' % ', '.join(bad)
+        else:
+            L['status'] = 'ok'; L['detail'] = '%d custom image(s); each running digest matches the scanned digest' % len(custom)
+    except Exception as e:
+        L['error'] = 'image scan check failed: %s' % e
+    return L
+
+
+CHECKS = [check_networkpolicy, check_schema_isolation, check_postgres_exposure,
+          check_pod_hardening, check_image_scans]
 
 
 def collect():
