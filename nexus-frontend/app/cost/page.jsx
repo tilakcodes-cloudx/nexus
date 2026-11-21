@@ -143,6 +143,24 @@ export default function CostPage() {
     return () => { alive = false; };
   }, []);
 
+  if (err && err.startsWith('no-tenants:')) {
+    return (
+      <>
+        <style>{CSS}</style>
+        <Nav active="Cost" />
+        <div className="wrap p-cost">
+          <div className="eyebrow"><b>08</b>AWS Cost Comparison</div>
+          <div className="note">
+            <b>No tenants are deployed yet.</b><br /><br />
+            This page compares what NEXUS costs to run against what the same tenants would cost on AWS,
+            using measured CPU and memory. It needs at least one tenant to measure. Deploy one from the
+            Tenants page and come back in a few minutes, once Prometheus has recorded some usage.
+          </div>
+        </div>
+      </>
+    );
+  }
+
   if (err) {
     return (
       <>
