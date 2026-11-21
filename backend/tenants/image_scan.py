@@ -314,12 +314,108 @@ def format_rejection(image, verdict, limit=10):
         'are not refused for a CVE you cannot act on.',
         '',
         'Fix by rebuilding on a patched base image, or omit "image" to use the '
-        'platform default (which currently scans clean).',
+        'platform default (a pinned nginx image; its known findings are reported, not gated).',
     ]
     return '\n'.join(lines)
 
 
+SCANNER_NAMESPACE = 'scanner'
+SCANNER_TRIVY_IMAGE = 'aquasec/trivy:0.76.2'
+SCANNER_CACHE_PVC = 'trivy-cache'
+
+
+def _job_spec(name, image):
+    from kubernetes import client
+    return client.V1Job(
+        metadata=client.V1ObjectMeta(name=name, namespace=SCANNER_NAMESPACE),
+        spec=client.V1JobSpec(
+            backoff_limit=0, ttl_seconds_after_finished=300, active_deadline_seconds=SCAN_TIMEOUT_SECONDS,
+            template=client.V1PodTemplateSpec(spec=client.V1PodSpec(
+                restart_policy='Never', automount_service_account_token=False,
+                security_context=client.V1PodSecurityContext(
+                    run_as_user=1000, run_as_group=1000, fs_group=1000, run_as_non_root=True),
+                containers=[client.V1Container(
+                    name='trivy', image=SCANNER_TRIVY_IMAGE,
+                    # No --skip-db-update: Trivy refreshes the DB itself when past NextUpdate,
+                    # so a stale database cannot silently pass.
+                    args=['image', '--quiet', '--format', 'json', '--severity', SCAN_SEVERITIES, '--', image],
+                    env=[client.V1EnvVar(name='TRIVY_CACHE_DIR', value='/cache'), client.V1EnvVar(name='HOME', value='/tmp')],
+                    resources=client.V1ResourceRequirements(requests={'cpu': '100m', 'memory': '256Mi'}, limits={'cpu': '1', 'memory': '1Gi'}),
+                    volume_mounts=[client.V1VolumeMount(name='cache', mount_path='/cache')],
+                )],
+                volumes=[client.V1Volume(name='cache', persistent_volume_claim=client.V1PersistentVolumeClaimVolumeSource(claim_name=SCANNER_CACHE_PVC))],
+            )),
+        ),
+    )
+
+
+def _pod_log(core, pod_name):
+    # _preload_content=False returns the raw body; the default path can hand back a repr of bytes.
+    raw = core.read_namespaced_pod_log(pod_name, SCANNER_NAMESPACE, _preload_content=False).data
+    return raw.decode('utf-8', 'replace') if isinstance(raw, (bytes, bytearray)) else str(raw)
+
+
 def scan_image(image, cache_dir=None, timeout=None, now=None):
+    """Scan one image by running Trivy as a Job in the scanner namespace.
+
+    Returns a verdict dict (the scan RAN; verdict['blocked'] is the answer).
+    Raises ImageScanError for everything else, so an unknown is never admitted.
+    cache_dir and now are accepted for signature compatibility and ignored.
+    """
+    import time, uuid
+    from kubernetes import client
+    from kubernetes.client.rest import ApiException
+    from .k8s_provisioner import get_k8s_clients
+    image = _guard_reference(image)
+    limit = timeout or SCAN_TIMEOUT_SECONDS
+    try:
+        get_k8s_clients()
+        batch, core = client.BatchV1Api(), client.CoreV1Api()
+    except Exception as exc:
+        raise ImageScanError('could not reach the Kubernetes API to run the scan: %s' % exc)
+
+    name = 'scan-' + uuid.uuid4().hex[:10]
+    try:
+        batch.create_namespaced_job(SCANNER_NAMESPACE, _job_spec(name, image))
+    except Exception as exc:
+        raise ImageScanError('could not start the scan Job: %s' % exc)
+    try:
+        deadline = time.monotonic() + limit
+        phase = None
+        while time.monotonic() < deadline:
+            pods = core.list_namespaced_pod(SCANNER_NAMESPACE, label_selector='job-name=' + name).items
+            phase = pods[0].status.phase if pods else None
+            if phase in ('Succeeded', 'Failed'):
+                break
+            time.sleep(2)
+        if phase != 'Succeeded':
+            detail = ''
+            if phase == 'Failed':
+                try:
+                    detail = _pod_log(core, pods[0].metadata.name)[-1500:]
+                except Exception:
+                    pass
+            raise ImageScanError('image scan of %r did not complete (%s). Refusing rather than admitting an unscanned image. %s'
+                                 % (image, phase or 'no pod', detail.strip()))
+        try:
+            out = _pod_log(core, pods[0].metadata.name)
+            report = json.loads(out)
+        except ValueError as exc:
+            raise ImageScanError('image scan of %r returned unparseable output: %s' % (image, exc))
+        except ApiException as exc:
+            raise ImageScanError('could not read the scan result: %s' % exc)
+        verdict = classify(report)
+        if not verdict['resolved']:
+            raise ImageScanError('image scan of %r produced no RepoDigest, so the image cannot be pinned to what was scanned. Refusing.' % image)
+        return verdict
+    finally:
+        try:
+            batch.delete_namespaced_job(name, SCANNER_NAMESPACE, propagation_policy='Background')
+        except Exception:
+            pass
+
+
+def _scan_image_docker(image, cache_dir=None, timeout=None, now=None):
     """Scan one image and return a verdict dict. Raises ImageScanError if UNKNOWN.
 
     Returning a verdict means the scan RAN. `verdict['blocked']` is the answer.
