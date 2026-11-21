@@ -25,7 +25,7 @@ const TENANT_LINKS = [
 
 // Pages that need kubectl, Prometheus, fail2ban, Docker or Terraform on the host. The pilot
 // backend runs in a pod with none of those, so they cannot work here. Direct URLs still resolve.
-const PILOT_HIDDEN = new Set(['/security', '/drift']);
+const PILOT_HIDDEN = new Set(['/security']);
 
 export default function Nav({ active }) {
   const path = usePathname();

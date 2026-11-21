@@ -1032,6 +1032,35 @@ def cost_report(request):
 @api_view(['GET'])
 @permission_classes([IsSuperAdmin])
 def drift_report(request):
+    """Registry vs cluster. Raises-on-failure reads, so 'could not read' is never reported as 'clean'."""
+    from . import drift as drift_mod
+    payload = {'checked_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'read_only': True}
+    try:
+        live = drift_mod.live_tenant_namespaces()
+        rows = drift_mod.django_tenant_rows()
+    except Exception as e:
+        return Response({'ok': False, 'stage': 'read', 'error': 'could not read the registry or the cluster: %s' % e, **payload}, status=200)
+    only_registry = sorted(rows - live)
+    only_cluster = sorted(live - rows)
+    unhealthy = []
+    r = _kubectl(['get', 'pods', '-A', '-o', 'json'], timeout=20)
+    if not r or r.returncode != 0:
+        return Response({'ok': False, 'stage': 'pods', 'error': 'kubectl get pods failed: %s' % ((r.stderr.strip()[:200]) if r else 'no result'), **payload}, status=200)
+    by_ns = {}
+    for it in json.loads(r.stdout).get('items', []):
+        ns = it['metadata']['namespace']
+        if ns.startswith('tenant-') and it['metadata'].get('labels', {}).get('app', '').endswith('-app'):
+            by_ns.setdefault(ns[len('tenant-'):], []).append(it['status'].get('phase'))
+    for t in sorted(rows & live):
+        ph = by_ns.get(t, [])
+        if not ph or any(x != 'Running' for x in ph):
+            unhealthy.append({'tenant': t, 'pod_phases': ph})
+    clean = not (only_registry or only_cluster or unhealthy)
+    return Response({'ok': True, 'verdict': 'CLEAN' if clean else 'DRIFT', 'registry': sorted(rows), 'namespaces': sorted(live),
+                     'only_in_registry': only_registry, 'only_in_cluster': only_cluster, 'unhealthy': unhealthy, **payload}, status=200)
+
+
+def _drift_report_terraform(request):
     from . import drift as drift_mod
 
     payload = {
