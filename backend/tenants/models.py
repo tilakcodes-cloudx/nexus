@@ -47,6 +47,11 @@ class Tenant(TenantMixin):
     # TenantSerializer.create(). This field still holds WHAT THE TENANT TYPED,
     # deliberately — see image_resolved below.
     image = models.CharField(max_length=512, blank=True, default="")
+    # App settings for a tenant-supplied image. Defaults reproduce the platform default exactly.
+    container_port = models.PositiveIntegerField(default=8080)
+    health_path = models.CharField(max_length=200, default="/")
+    # NOT a secret store: stored in this row and in the Deployment spec.
+    env = models.JSONField(default=dict, blank=True)
 
     # ---- B3: the image scan gate's record of what it admitted ----------------
     # The digest-pinned reference actually deployed — the exact bytes Trivy

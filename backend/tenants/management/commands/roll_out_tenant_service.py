@@ -225,6 +225,11 @@ class Command(BaseCommand):
         timeout = options["timeout"]
         poll_interval = options["poll_interval"]
 
+        from tenants.models import Tenant
+        _t = Tenant.objects.filter(schema_name=schema_name).first()
+        if _t is None:
+            raise CommandError(f"tenant {schema_name} not found in the registry; nothing was patched")
+        tenant_port = _t.container_port or TENANT_CONTAINER_PORT
         namespace = f"tenant-{schema_name}"
         deployment_name = f"{schema_name}-app"
         service_name = f"{schema_name}-svc"
@@ -259,15 +264,15 @@ class Command(BaseCommand):
                     # fail in under a second rather than after a full timeout,
                     # and it costs no extra API call to check it here.
                     guard_checked = True
-                    ok, observed = _serves_target_port(dep, TENANT_CONTAINER_PORT)
+                    ok, observed = _serves_target_port(dep, tenant_port)
                     if not ok:
                         raise CommandError(
                             f"REFUSING to patch {service_name}: deployment {deployment_name} "
-                            f"does not declare containerPort {TENANT_CONTAINER_PORT} "
+                            f"does not declare containerPort {tenant_port} "
                             f"(declared: {observed}).\n"
                             f"This command patches the SERVICE ONLY — it never patches the "
                             f"Deployment. Patching now would move targetPort to "
-                            f"{TENANT_CONTAINER_PORT} while the pods serve something else, "
+                            f"{tenant_port} while the pods serve something else, "
                             f"pointing every endpoint at a closed port and taking a tenant "
                             f"that is currently UP hard DOWN.\n"
                             f"Patch the Deployment first — a redeploy through the platform "
@@ -304,11 +309,11 @@ class Command(BaseCommand):
             # Deployment rolled back by a human or by `terraform apply` during
             # our wait, which on this box is a real event rather than a
             # theoretical one.
-            ok, observed = _serves_target_port(dep, TENANT_CONTAINER_PORT)
+            ok, observed = _serves_target_port(dep, tenant_port)
             if not ok:
                 raise CommandError(
                     f"REFUSING to patch {service_name}: deployment {deployment_name} "
-                    f"declared containerPort {TENANT_CONTAINER_PORT} when this command "
+                    f"declared containerPort {tenant_port} when this command "
                     f"started but no longer does (now: {observed}) — something changed it "
                     f"mid-rollout. The Service was NOT patched, so the tenant is unaffected. "
                     f"Find out what rolled it back before re-running."
@@ -322,7 +327,7 @@ class Command(BaseCommand):
             # and never clobbered. Service ports merge on `port`, so the existing
             # port-80 entry has its targetPort updated in place rather than
             # duplicated.
-            service = build_tenant_service(schema_name)
+            service = build_tenant_service(schema_name, port=tenant_port)
             try:
                 core_v1.patch_namespaced_service(
                     name=service_name, namespace=namespace, body=service

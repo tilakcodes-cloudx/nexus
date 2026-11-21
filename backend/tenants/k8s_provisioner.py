@@ -267,7 +267,7 @@ def ensure_tenant_isolation(core_v1, networking_v1, namespace_name: str, schema_
     return result
 
 
-def build_tenant_deployment(schema_name: str, html_hash: str, image: str = None):
+def build_tenant_deployment(schema_name: str, html_hash: str, image: str = None, port: int = None, health_path: str = '/', env: dict = None):
     """
     Build the tenant Deployment. PURE — constructs and returns the object, talks
     to nothing. Extracted from provision_tenant_namespace() on 2026-08-04 so the
@@ -388,8 +388,9 @@ def build_tenant_deployment(schema_name: str, html_hash: str, image: str = None)
                             # registry HEAD per pod start and guarantees the node
                             # never serves a stale cached layer under a reused tag.
                             image_pull_policy="Always",
+                            env=[client.V1EnvVar(name=k, value=str(v)) for k, v in sorted((env or {}).items())] or None,
                             ports=[client.V1ContainerPort(
-                                container_port=TENANT_CONTAINER_PORT, name="http",
+                                container_port=(port or TENANT_CONTAINER_PORT), name="http",
                             )],
                             volume_mounts=[
                                 # Read-only: a mounted ConfigMap cannot accept
@@ -421,13 +422,13 @@ def build_tenant_deployment(schema_name: str, html_hash: str, image: str = None)
                                 capabilities=client.V1Capabilities(drop=["ALL"]),
                             ),
                             liveness_probe=client.V1Probe(
-                                http_get=client.V1HTTPGetAction(path="/", port=TENANT_CONTAINER_PORT),
+                                http_get=client.V1HTTPGetAction(path=(health_path or "/"), port=(port or TENANT_CONTAINER_PORT)),
                                 initial_delay_seconds=5,
                                 period_seconds=10,
                                 failure_threshold=3,
                             ),
                             readiness_probe=client.V1Probe(
-                                http_get=client.V1HTTPGetAction(path="/", port=TENANT_CONTAINER_PORT),
+                                http_get=client.V1HTTPGetAction(path=(health_path or "/"), port=(port or TENANT_CONTAINER_PORT)),
                                 initial_delay_seconds=3,
                                 period_seconds=5,
                                 failure_threshold=3,
@@ -440,7 +441,7 @@ def build_tenant_deployment(schema_name: str, html_hash: str, image: str = None)
     )
 
 
-def build_tenant_service(schema_name: str):
+def build_tenant_service(schema_name: str, port: int = None):
     """
     Build the tenant Service. PURE, same reasoning as build_tenant_deployment.
 
@@ -454,7 +455,7 @@ def build_tenant_service(schema_name: str):
         metadata=client.V1ObjectMeta(name=f"{schema_name}-svc", namespace=f"tenant-{schema_name}"),
         spec=client.V1ServiceSpec(
             selector={"app": deployment_name},
-            ports=[client.V1ServicePort(port=80, target_port=TENANT_CONTAINER_PORT)],
+            ports=[client.V1ServicePort(port=80, target_port=(port or TENANT_CONTAINER_PORT))],
         ),
     )
 
@@ -505,7 +506,7 @@ def spawn_service_rollout(schema_name: str):
     return proc
 
 
-def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str = None):
+def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str = None, port: int = None, health_path: str = '/', env: dict = None):
     """
     Creates a real Kubernetes namespace + Deployment + Service for a tenant.
     This is what makes 'Deploying containers... Starting pods...' real.
@@ -553,7 +554,7 @@ def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str
     deployment_name = f"{schema_name}-app"
     # Falsy image -> TENANT_IMAGE, so a tenant provisioned before this parameter
     # existed emits exactly the spec it always did.
-    deployment = build_tenant_deployment(schema_name, html_hash, image=image)
+    deployment = build_tenant_deployment(schema_name, html_hash, image=image, port=port, health_path=health_path, env=env)
     try:
         apps_v1.create_namespaced_deployment(namespace=namespace_name, body=deployment)
     except ApiException as e:
@@ -567,7 +568,7 @@ def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str
             raise
 
     # 3. Create a Service — exposes the pods inside the cluster
-    service = build_tenant_service(schema_name)
+    service = build_tenant_service(schema_name, port=port)
     try:
         core_v1.create_namespaced_service(namespace=namespace_name, body=service)
     except ApiException as e:

@@ -8,6 +8,13 @@ from .k8s_provisioner import tenant_host
 import re
 
 SUBDOMAIN_RE = re.compile(r'^[a-z][a-z0-9]{1,29}$')
+ENV_NAME_RE = re.compile(r'^[A-Z_][A-Z0-9_]{0,63}$')
+HEALTH_PATH_RE = re.compile(r'^/[A-Za-z0-9._~/%-]{0,199}$')
+ENV_MAX_ENTRIES = 20
+ENV_MAX_VALUE = 1024
+ENV_MAX_TOTAL = 8192
+ENV_RESERVED_PREFIXES = ('KUBERNETES_', 'NEXUS_')
+
 RESERVED_SUBDOMAINS = frozenset({'public', 'app', 'api', 'www', 'admin', 'mail', 'nexus', 'default'})
 from rest_framework import serializers
 from .models import Tenant, Domain
@@ -55,6 +62,7 @@ class TenantSerializer(serializers.ModelSerializer):
             'id', 'schema_name', 'name', 'admin_email',
             'theme_color', 'logo', 'country', 'status', 'created_on',
             'subdomain', 'site_html', 'username', 'password', 'image',
+            'container_port', 'health_path', 'env',
             # B3 verdict of record. Read-only: these are written by the scan
             # gate, never supplied by the caller — a client that could set
             # image_resolved could pin a digest nothing ever scanned, which is
@@ -77,6 +85,38 @@ class TenantSerializer(serializers.ModelSerializer):
         # Normalize only. Redeploy of an existing subdomain is allowed and is
         # handled as an upsert in create().
         return value.lower().strip()
+
+    def validate_container_port(self, value):
+        if isinstance(value, bool) or not isinstance(value, int) or not (1024 <= value <= 65535):
+            raise serializers.ValidationError(
+                'container_port must be an integer from 1024 to 65535 (the container runs non-root and cannot bind lower ports).')
+        return value
+
+    def validate_health_path(self, value):
+        if not isinstance(value, str) or not HEALTH_PATH_RE.match(value):
+            raise serializers.ValidationError(
+                'health_path must start with "/" and use only letters, digits and . _ ~ / % - (max 200 characters).')
+        return value
+
+    def validate_env(self, value):
+        if value in (None, ''):
+            return {}
+        if not isinstance(value, dict):
+            raise serializers.ValidationError('env must be an object of NAME: "value" pairs.')
+        if len(value) > ENV_MAX_ENTRIES:
+            raise serializers.ValidationError('env has %d entries; the maximum is %d.' % (len(value), ENV_MAX_ENTRIES))
+        total = 0
+        for k, v in value.items():
+            if not isinstance(k, str) or not ENV_NAME_RE.match(k):
+                raise serializers.ValidationError('env name %r is invalid. Use A-Z, 0-9 and _, starting with a letter or _ (max 64).' % (k,))
+            if k.startswith(ENV_RESERVED_PREFIXES):
+                raise serializers.ValidationError('env name %r uses a reserved prefix (%s).' % (k, ', '.join(ENV_RESERVED_PREFIXES)))
+            if not isinstance(v, str) or len(v) > ENV_MAX_VALUE:
+                raise serializers.ValidationError('env value for %s must be a string of at most %d characters.' % (k, ENV_MAX_VALUE))
+            total += len(k) + len(v)
+        if total > ENV_MAX_TOTAL:
+            raise serializers.ValidationError('env is %d characters in total; the maximum is %d.' % (total, ENV_MAX_TOTAL))
+        return value
 
     def validate_image(self, value):
         """Shape-check a tenant-supplied image reference. Empty = use the default.
@@ -182,6 +222,13 @@ class TenantSerializer(serializers.ModelSerializer):
                     'Tenant %r is currently on %r. Delete and recreate the '
                     'tenant to change its image.'
                     % (schema_name, existing.image or '<platform default>'))})
+            for _f in ('container_port', 'health_path', 'env'):
+                if _f in validated_data:
+                    _new = validated_data.pop(_f)
+                    if _new != getattr(existing, _f):
+                        raise serializers.ValidationError({_f: (
+                            '%s is create-only and cannot be changed on redeploy. Tenant %r has %r. '
+                            'Delete and recreate the tenant to change it.' % (_f, schema_name, getattr(existing, _f)))})
             effective_image = existing.image or ''
             resolved_image = existing.image_resolved or ''
         else:
@@ -276,6 +323,9 @@ class TenantSerializer(serializers.ModelSerializer):
             schema_name,
             site_html=tenant.site_html or "",
             image=(tenant.image_resolved or None),
+            port=tenant.container_port,
+            health_path=tenant.health_path,
+            env=tenant.env,
         )
         tenant.status = "active"
         tenant.save(update_fields=["status"])
