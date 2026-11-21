@@ -498,7 +498,7 @@ def check_pod_hardening():
     L = _layer('hardening', 'Tenant pod hardening', 'non-root, read-only root filesystem, no capabilities')
     try:
         import json as _json
-        r = _kubectl(['get', 'deploy', '-A', '-l', 'app', '-o', 'json'], timeout=20)
+        r = _kubectl(['get', 'deploy', '-A', '-o', 'json'], timeout=20)
         if r is None or r.returncode != 0:
             L['error'] = 'kubectl get deploy failed: %s' % ((r.stderr.strip()[:150]) if r else 'not executable')
             return L
