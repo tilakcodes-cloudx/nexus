@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Nav from '@/components/Nav';
 import LightningRing from '@/components/LightningRing';
-import { connectThreatFeed, securityAttack, securityPosture } from '@/lib/api';
+import { securityPosture } from '@/lib/api';
 import { useRequireSuperAdmin } from '@/lib/guards';
 
 const CSS = `
@@ -103,8 +103,8 @@ const CSS = `
 // as the skeleton shown while the first request is in flight — it carries no
 // status, because a placeholder must never imply health.
 const LAYER_SKELETON = [
-  'Honeypot', 'Fail2Ban', 'UFW Firewall',
-  'NetworkPolicy (K8s)', 'Schema Isolation', 'TLS Everywhere',
+  'NetworkPolicy (K8s)', 'Schema Isolation', 'Postgres exposure',
+  'Tenant pod hardening', 'Image scan gate',
 ];
 
 // Status -> badge word. Deliberately NOT a green/red binary: 'unknown' has to
@@ -149,76 +149,6 @@ export default function SecurityPage() {
     const iv = setInterval(load, 30000);
     return () => { dead = true; clearInterval(iv); };
   }, []);
-  const counts = useRef({ att: 0, blk: 0 });
-
-  useEffect(() => {
-    const feed = document.getElementById('sec-feed');
-    const fline = (h) => { if (!feed) return; const e = feed.querySelector('.empty'); if (e) feed.innerHTML = ''; const d = document.createElement('div'); d.className = 'l'; d.innerHTML = `<span class="d">${new Date().toLocaleTimeString()}</span> ${h}`; feed.appendChild(d); feed.scrollTop = feed.scrollHeight; };
-    const setHud = () => { const a = document.getElementById('hud-att'), b = document.getElementById('hud-blk'); if (a) a.textContent = counts.current.att; if (b) b.textContent = counts.current.blk; };
-
-    const fireTracer = () => {
-      const bf = fieldRef.current, at = attackerRef.current, co = coreRef.current;
-      if (!bf || !at || !co) return;
-      const bfr = bf.getBoundingClientRect(), a = at.getBoundingClientRect(), c = co.getBoundingClientRect();
-      const x0 = a.left - bfr.left + a.width / 2, y0 = a.top - bfr.top + a.height * 0.32;
-      const x1 = c.left - bfr.left + c.width / 2, y1 = c.top - bfr.top + c.height / 2;
-      const t = document.createElement('div'); t.className = 'tracer';
-      t.style.left = x0 + 'px'; t.style.top = y0 + 'px';
-      bf.appendChild(t);
-      requestAnimationFrame(() => { t.style.transform = `translate(${x1 - x0}px,${y1 - y0}px)`; });
-      setTimeout(() => {
-        const imp = document.createElement('div'); imp.className = 'impact';
-        imp.style.left = x1 - 7 + 'px'; imp.style.top = y1 - 7 + 'px'; bf.appendChild(imp);
-        setTimeout(() => imp.remove(), 500); t.remove();
-      }, 560);
-    };
-
-    const onAttempt = (ip) => {
-      counts.current.att++; setHud();
-      setAlert(true);
-      if (attackerRef.current && ip) { const el = document.getElementById('atk-ip'); if (el) el.textContent = ip; }
-      fireTracer();
-      fline(`<span class="r">\u2715 intrusion attempt</span> from <span class="c">${ip || 'unknown'}</span> \u2192 honeypot :2222`);
-    };
-    const onBan = (ip) => {
-      counts.current.blk++; setHud();
-      const el = document.getElementById('atk-ip'); if (el && ip) el.textContent = ip;
-      // dramatic block sequence
-      fieldRef.current?.classList.add('hit');
-      coreRef.current?.classList.add('slam');
-      attackerRef.current?.classList.add('banned');
-      setTimeout(() => { fieldRef.current?.classList.remove('hit'); coreRef.current?.classList.remove('slam'); }, 650);
-      fline(`<span class="v">fail2ban</span> \u2192 <span class="r">BANNED ${ip}</span> \u00b7 <span class="g">iptables DROP</span> \u00b7 blocked automatically`);
-      setTimeout(() => { setAlert(false); attackerRef.current?.classList.remove('banned'); }, 4000);
-    };
-
-    const ws = connectThreatFeed(
-      (ev) => {
-        if (ev.type === 'attempt') onAttempt(ev.ip);
-        else if (ev.type === 'ban') onBan(ev.ip);
-        else if (ev.type === 'unban') fline(`<span class="d">unban ${ev.ip}</span>`);
-      },
-      () => { setWsLive(true); fline('<span class="g">\u25CF connected</span> to live threat feed'); },
-      () => { setWsLive(false); }
-    );
-
-    // expose trigger
-    window.__secAttack = async () => {
-      if (attacking) return;
-      setAttacking(true);
-      fline('<span class="a">\u26A1 launching real brute-force</span> against honeypot :2222\u2026');
-      const res = await securityAttack();
-      if (!res.ok) {
-        fline('<span class="r">trigger failed</span> \u00b7 ' + (res.error || (res.data && res.data.error) || 'error'));
-        // still fire visual attempts so the demo shows something if WS lags
-      }
-      // fire a few tracers immediately to represent the attempts in flight (real ban arrives via WS)
-      let n = 0; const iv = setInterval(() => { onAttempt('192.168.31.x'); if (++n >= 4) clearInterval(iv); }, 400);
-      setTimeout(() => setAttacking(false), 6000);
-    };
-
-    return () => { try { ws && ws.close(); } catch {} delete window.__secAttack; };
-  }, []);
 
   return (
     <div className={'p-sec' + (alert ? ' alert' : '')}>
@@ -228,53 +158,25 @@ export default function SecurityPage() {
       <Nav active="Security" />
       <div className="wrap">
         <div className="head">
-          <div><div className="eyebrow"><b>05 /</b>CYBERSECURITY OPERATIONS</div><h1 className="title">Attack. Detect. Block.</h1></div>
-          <div>
-            <button className="attackbtn" disabled={attacking} onClick={() => window.__secAttack?.()}>{attacking ? '\u26A1 attack in progress\u2026' : '\u26A0 Simulate Attack'}</button>
-            <div className="hintline">or attack from your phone: <code>nc 192.168.31.100 2222</code> \u00b7 real bans light up live</div>
-          </div>
+          <div><div className="eyebrow"><b>05 /</b>CYBERSECURITY OPERATIONS</div><h1 className="title">Security posture.</h1></div>
+
         </div>
 
-        <div className="field" ref={fieldRef}>
-          <div className="gridbg" />
-          <div className="link" />
-          <div className="hud">
-            <div className="m att"><div className="k">Attempts</div><div className="v" id="hud-att">0</div></div>
-            <div className="m blk"><div className="k">Blocked</div><div className="v" id="hud-blk">0</div></div>
-          </div>
-          <div className={'wsdot' + (wsLive ? '' : ' off')}><i />{wsLive ? 'THREAT FEED LIVE' : 'connecting\u2026'}</div>
-
-          <div className="attacker" ref={attackerRef}>
-            <div className="avnode">💀<div className="stamp">BANNED</div></div>
-            <div className="iplabel" id="atk-ip">hostile host</div>
-            <div className="role">attacker</div>
-          </div>
-
-          <div className="core" ref={coreRef}>
-            <div className="ring2" /><div className="ring1" />
-            <div className="shield">🛡️<div className="slamring" /></div>
-            <div className="clabel">HONEYPOT + FAIL2BAN</div>
-          </div>
-        </div>
-
-        <div className="grid2">
-          <div className="panel">
-            <div className="ph"><div className="t">LIVE THREAT FEED \u00b7 <b>fail2ban.log</b></div></div>
-            <div className="feed" id="sec-feed"><div className="empty">Perimeter clean.<br /><span style={{ fontSize: 10 }}>Hit "Simulate Attack" or attack from your phone.</span></div></div>
-          </div>
+        <div className="postnote" style={{ margin: "0 0 14px" }}>TLS ends at Cloudflare; a tunnel then carries traffic to the cluster. No end-to-end encryption inside the cluster is claimed.</div>
+        <div className="grid2" style={{ gridTemplateColumns: "1fr" }}>
           <div className="panel">
             <div className="ph">
-              <div className="t">DEFENSE IN DEPTH \u00b7 <b>{
+              <div className="t">DEFENSE IN DEPTH · <b>{
                 postureErr ? 'unavailable'
-                  : !posture ? 'checking\u2026'
-                  : `${posture.summary.ok}/${posture.summary.total} ok \u00b7 ${posture.summary.proven} proven`
+                  : !posture ? 'checking…'
+                  : `${posture.summary.ok}/${posture.summary.total} ok · ${posture.summary.proven} proven`
               }</b></div>
             </div>
 
             {/* Three states, and none of them is "assume green". */}
             {postureErr ? (
               <div className="postfail">
-                Cannot read defence-layer status \u2014 <b>these layers are NOT known to be
+                Cannot read defence-layer status — <b>these layers are NOT known to be
                 active</b>.<br />{postureErr}
                 <br /><br />This panel used to print ACTIVE unconditionally. It no longer
                 claims anything it has not measured.
@@ -284,8 +186,8 @@ export default function SecurityPage() {
                 {LAYER_SKELETON.map((n) => (
                   <div className="layer s-unknown" key={n}>
                     <span className="dot" />
-                    <div className="info"><div className="nm">{n}</div><div className="sub">checking\u2026</div></div>
-                    <span className="badge">\u2014</span>
+                    <div className="info"><div className="nm">{n}</div><div className="sub">checking…</div></div>
+                    <span className="badge">—</span>
                   </div>
                 ))}
               </div>
@@ -306,9 +208,9 @@ export default function SecurityPage() {
                   ))}
                 </div>
                 <div className="postnote">
-                  Checked {posture.checked_at} \u00b7 read-only, unprivileged.
-                  PROVEN = observed working \u00b7 RUNNING = daemon alive \u00b7
-                  CONFIGURED = intent readable, runtime not \u00b7 UNVERIFIABLE = cannot be
+                  Checked {posture.checked_at} · read-only, unprivileged.
+                  PROVEN = observed working · RUNNING = daemon alive ·
+                  CONFIGURED = intent readable, runtime not · UNVERIFIABLE = cannot be
                   checked right now.
                 </div>
               </>
