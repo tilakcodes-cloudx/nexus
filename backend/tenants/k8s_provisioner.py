@@ -525,6 +525,20 @@ def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str
         if e.status != 409:  # 409 = already exists, safe to ignore for idempotency
             raise
 
+    # 1.5b Operator access: bind the backend to the operator ClusterRole INSIDE this namespace only,
+    #      so the Infrastructure actions (scale, surge, kill pod) work here and nowhere else.
+    _subj = getattr(client, "RbacV1Subject", None) or client.V1Subject
+    _rb = client.V1RoleBinding(
+        metadata=client.V1ObjectMeta(name="nexus-operator", namespace=namespace_name),
+        subjects=[_subj(kind="ServiceAccount", name="nexus-backend", namespace="nexus")],
+        role_ref=client.V1RoleRef(api_group="rbac.authorization.k8s.io", kind="ClusterRole", name="nexus-tenant-operator"),
+    )
+    try:
+        client.RbacAuthorizationV1Api().create_namespaced_role_binding(namespace=namespace_name, body=_rb)
+    except ApiException as e:
+        if e.status != 409:
+            raise
+
     # 1.6 Isolation controls — NetworkPolicy + ResourceQuota.
     #     Deliberately BEFORE the workload below: a tenant is never briefly
     #     reachable from other tenants during provisioning. Before this existed,
