@@ -34,6 +34,7 @@ def ensure_role(schema_name):
             return None
         pw = secrets.token_urlsafe(24)  # [A-Za-z0-9_-] only, safe to inline
         cur.execute("create role %s login password '%s' connection limit %d" % (role, pw, CONNECTION_LIMIT))
+        cur.execute("grant %s to current_user with set true" % role)  # PG16: creator may not SET ROLE otherwise
         cur.execute("alter role %s set statement_timeout = '%s'" % (role, STATEMENT_TIMEOUT))
         cur.execute("create schema %s authorization %s" % (role, role))
         cur.execute("alter role %s set search_path = %s" % (role, role))

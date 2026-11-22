@@ -21,7 +21,7 @@ spec:
     spec:
       containers:
         - name: backend
-          image: ghcr.io/tilakcodes-cloudx/nexus-backend@sha256:045d50384df5c2b508385bfded87d42a8be00ed705f52882ed7b02ff4fae4066
+          image: ghcr.io/tilakcodes-cloudx/nexus-backend@sha256:4655536e8791f9e733457d4511aa1b6b6c8b2e0f748f79c675ffd0ede0a7b851
           imagePullPolicy: Always
           ports:
             - containerPort: 8000
@@ -35,12 +35,12 @@ spec:
             - name: DB_NAME
               value: nexus
             - name: DB_USER
-              value: nexus
+              value: nexus_app
             - name: DB_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: nexus-secrets
-                  key: DB_PASSWORD
+                  key: DB_APP_PASSWORD
             - name: DB_HOST
               value: postgres
             - name: DB_PORT
