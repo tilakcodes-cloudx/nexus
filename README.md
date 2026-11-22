@@ -1,128 +1,51 @@
-# NEXUS — Infrastructure as Code
+# NEXUS (SSMRV pilot)
 
-**The dashboard doesn't create infrastructure. Terraform does. The dashboard is a window onto what Terraform built.**
+A self-hosted multi-tenant platform on a two-node k3s cluster. A tenant gets its own Kubernetes namespace, Postgres schema, subdomain and login, and can run a static page or its own container image.
 
----
+- App: https://app.ssmrvnexus.in  API: https://api.ssmrvnexus.in
+- Nodes: `orca` (worker), `orca1` (control plane). TLS ends at Cloudflare; a tunnel carries traffic to Traefik. No end-to-end encryption inside the cluster is claimed.
+- Stack: Django/DRF + django-tenants, Next.js, Postgres 16, Prometheus, Trivy.
 
-## What this is
+## Deploying a tenant
 
-NEXUS is a multi-tenant Kubernetes platform. This directory is its **control plane**: every tenant that exists on the platform exists because it is declared here, in code, and applied by a pipeline.
+Dashboard > Tenants. Leave the image blank for a static page, or give a **public** image, the port it listens on (1024-65535), a health path, environment variables (not a secret store) and optionally a Postgres database.
 
-No human runs `kubectl`. No human clicks a button. Infrastructure is described, reviewed, scanned, and applied automatically.
+- Custom images are scanned by Trivy running as a Kubernetes Job in the `scanner` namespace. A CRITICAL finding with a fix available is refused. If the scan cannot run, the image is refused. The deployed image is pinned to the digest that was scanned. The default platform image is not gated.
+- Tenant pods run non-root (uid 10101), with a read-only root filesystem, no capabilities and no service-account token. Apps must write only to `/tmp`.
+- A database option creates role and schema `app_<tenant>` in the platform Postgres (5 connections, 30 s statement timeout, no access to other schemas), with credentials injected from a Secret as `DATABASE_URL` and `PG*`.
+- Create-only settings (image, port, health path, env, database) cannot be changed by redeploy.
 
-## The flow
+## Operating it
 
-```
-  Engineer edits terraform/terraform.tfvars
-            │
-            ▼
-      git push  ─────►  Pull Request opened
-                              │
-                              ▼
-              ┌───────────────────────────────┐
-              │   GitHub Actions pipeline     │
-              ├───────────────────────────────┤
-              │  1. terraform fmt + validate  │  ← is it well-formed?
-              │  2. Checkov IaC scan          │  ← is it SECURE?
-              │  3. Trivy config + image scan │  ← known vulnerabilities?
-              │  4. terraform plan            │  ← what will change?
-              │     └─► posted to the PR      │
-              └───────────────────────────────┘
-                              │
-                     Reviewer approves
-                              │
-                        merge to main
-                              │
-                              ▼
-                     terraform apply
-                              │
-                              ▼
-              Namespace + ResourceQuota + NetworkPolicy
-              + Deployment + Service + HPA  →  live cluster
-                              │
-                              ▼
-                  NEXUS dashboard displays it
-```
+- Ship: `pilot/deploy.sh frontend|backend "<string that must exist in the new build>"` builds, pushes, pins the digest on the cluster and in the manifest, and verifies by content. `imageID` does not reliably match the pushed digest, so content is the proof.
+- Manifests in `pilot/` are pinned by digest. Do not apply a manifest that says `:latest`.
+- Backups: `nexus-backup.timer` runs `pilot/backup.sh` daily at 02:30 UTC. It dumps via `kubectl exec`, restores into a throwaway Postgres, checks table and row counts, keeps 14 copies in `/var/backups/nexus` (root-owned, on `orca1`). A failed check exits non-zero and keeps nothing.
+- Restore: `pg_restore --no-owner` a dump from `/var/backups/nexus` into an empty database.
+- Infrastructure page actions (scale, surge, kill pod) work only inside tenant namespaces, through a per-namespace RoleBinding.
 
-**A misconfiguration never reaches the cluster.** It is caught at step 2, before the infrastructure exists.
+## Evidence (what was actually measured)
 
-## Why this matters
+- Cross-tenant isolation after a reboot of `orca`, two tenants spread over both nodes: own Service 200; cross-tenant Service and pod IP and the reverse direction all connection refused (rc 7).
+- Postgres NetworkPolicy: a labelled namespace connects, an unlabelled one is refused.
+- Role isolation: a tenant login is refused on platform tables, other tenants' schemas, `public`, role creation, and its 6th connection.
+- Crash recovery: `pkill -9 postgres` on `orca` recovers with the fix below, and a reboot of `orca` came back on its own.
 
-| Property | Before (imperative) | After (GitOps) |
-|---|---|---|
-| **Source of truth** | The cluster's current state | `terraform.tfvars` in Git |
-| **Audit trail** | None | `git log` — who, what, when, why |
-| **Review** | None | Pull request, before apply |
-| **Rollback** | Manual, from memory | `git revert` → apply |
-| **Security** | Detected after breach | Blocked before creation |
-| **Disaster recovery** | Rebuild by hand | `terraform apply` |
+## Finding: AppArmor and Postgres crash recovery
 
-The audit trail is not a nice-to-have. In regulated domains — healthcare, finance — being able to prove *who changed what infrastructure and when* is a compliance requirement.
+The default containerd AppArmor profile denied the postmaster's signal to its checkpointer, so after an unclean shutdown Postgres died with `could not signal for checkpoint: Permission denied` and stayed in recovery. The Postgres container now runs `appArmorProfile: Unconfined` (pod is still non-root and NetworkPolicy-sealed).
 
-## What a tenant is
+## Known limits
 
-Adding six lines to `terraform.tfvars` provisions:
+- Two servers in one site, no SLA. The database and its volume are on one node.
+- Dumps are on `orca1` only; copying them elsewhere is manual. Restoring one tenant alone is untested.
+- The backend connects to Postgres as a superuser.
+- `orca1` (control plane) has never been rebooted. Isolation has not been re-probed after an `orca1` reboot.
+- Cost page: hardware Rs 40,000 over 24 months, Rs 8/kWh, 80 W assumed (not measured), AWS prices dated 2026-08-03. Prometheus history is in memory and lost on restart.
+- GitHub token expiry dates were never checked directly.
+- Only public images can be scanned.
 
-| Resource | Purpose |
-|---|---|
-| **Namespace** | Compute isolation boundary |
-| **ResourceQuota** | Noisy-neighbour protection — a tenant cannot starve its neighbours |
-| **NetworkPolicy** | Deny-by-default; tenant A cannot reach tenant B |
-| **Deployment** | The workload — non-root, no privilege escalation, all capabilities dropped |
-| **Service** | Stable address, internal load balancing |
-| **HorizontalPodAutoscaler** | Elasticity: 2–10 replicas at 50% CPU target |
+## Pitfalls
 
-## Onboarding a tenant
+Never type `<...>` placeholders into a shell. Run node-specific commands on the right node (the repo lives on `orca1`).
 
-```hcl
-# terraform/terraform.tfvars
-umbrella = {
-  display_name = "Umbrella Corporation"
-  min_replicas = 3
-  max_replicas = 12
-  cpu_target   = 60
-  tier         = "enterprise"
-}
-```
-
-```bash
-git add terraform/terraform.tfvars
-git commit -m "feat: onboard Umbrella Corporation"
-git push
-```
-
-That's the entire onboarding process. The pipeline does the rest.
-
-## Running it
-
-```bash
-cd terraform
-terraform init
-terraform plan     # shows what would change — changes nothing
-terraform apply    # reconciles the cluster to match the code
-```
-
-## Verifying it's real
-
-```bash
-terraform state list
-kubectl get ns -l app.kubernetes.io/managed-by=terraform
-kubectl get all -A -l app.kubernetes.io/managed-by=terraform
-kubectl get networkpolicy,resourcequota -A
-```
-
-Every resource carries `app.kubernetes.io/managed-by=terraform`. If it isn't in the code, it isn't on the platform.
-
-## Design decisions worth defending
-
-**`lifecycle { ignore_changes = [spec[0].replicas] }` on the Deployment.**
-The HorizontalPodAutoscaler owns replica count at runtime. Without this, Terraform would reset replicas to `min_replicas` on every apply, the HPA would scale them back, and every plan would show phantom drift. The fix is to hand ownership of that field to the controller designed to own it. Terraform declares the *shape*; the HPA manages the *count*.
-
-**Local state backend.**
-Correct for a single-node, single-operator platform. A team would need a remote backend (S3 + DynamoDB locking, or Terraform Cloud) so state is shared and concurrent applies cannot corrupt it. Stated as a known boundary, not an oversight.
-
-**`soft_fail: false` on Checkov.**
-A security scanner that warns but does not block is decoration. If a critical finding cannot fail the build, the gate isn't a gate.
-
-**Base image scanned but non-blocking.**
-`nginx:alpine` is upstream-controlled; a CRITICAL CVE there is reported, not blocked, because failing the build on a dependency you cannot patch produces alert fatigue and teaches engineers to ignore the pipeline.
+History of the earlier Terraform-based design: see git history and CLAUDE.md.

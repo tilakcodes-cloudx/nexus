@@ -1,5 +1,7 @@
 # NEXUS — Project Context for Claude Code
 
+> **PILOT STATUS (SSMRV, 2026-11-22): READ README.md FIRST.** The pilot runs on `orca` and `orca1` behind app.ssmrvnexus.in, with no Terraform. Everything below that mentions `orcab`, `192.168.31.x`, Terraform-managed tenants, fail2ban or the honeypot describes the earlier box and is history, not current state.
+
 ## ⚠ CROSS-TENANT ISOLATION — RE-VERIFIED 2026-08-19 AT FIVE TENANTS. READ FIRST
 **CURRENT STATE (2026-08-19): FIVE tenants are live — `tilak`, `pratap`, `dinesh`,
 `paveen`, `vinay`. The single-tenant blackout is OVER, the probe is FIXED, and isolation
