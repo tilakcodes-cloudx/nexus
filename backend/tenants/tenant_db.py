@@ -70,6 +70,6 @@ def secret_data(schema_name, password):
         host = host + '.nexus.svc.cluster.local'  # tenant pods are in another namespace
     port = str(d['PORT'])
     return {
-        'DATABASE_URL': 'postgresql://%s:%s@%s:%s/%s' % (role, password, host, port, d['NAME']),
+        'DATABASE_URL': 'postgresql://%s:%s@%s:%s/%s?sslmode=disable' % (role, password, host, port, d['NAME']),
         'PGHOST': host, 'PGPORT': port, 'PGDATABASE': d['NAME'], 'PGUSER': role, 'PGPASSWORD': password,
     }
