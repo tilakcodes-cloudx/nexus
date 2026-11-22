@@ -21,7 +21,7 @@ spec:
     spec:
       containers:
         - name: frontend
-          image: ghcr.io/tilakcodes-cloudx/nexus-frontend@sha256:f014b330af73459184c272c10f5d19fda2a7083c11d9a5ab8142493bbb8b1eb9
+          image: ghcr.io/tilakcodes-cloudx/nexus-frontend@sha256:e1c71837a94184f13164efa44d99335ef4cd5f689e722e2921827acf19440b0a
           imagePullPolicy: Always
           ports:
             - containerPort: 3000
