@@ -115,7 +115,7 @@ export default function OrcaPage() {
           <div className="avatar" id="ai-avatar"><div className="halo" /><OrcaLogo size={120} glow /></div>
           <div className="eyebrow2">FINALE · THE NARRATOR</div>
           <h1>Ask Orca.</h1>
-          <p className="sub2">The intelligence layer of NEXUS. Ask anything about this platform — Orca explains, out loud.</p>
+          <p className="sub2">A help panel for NEXUS. Ask about deploying, security, cost, backups and limits.</p>
         </div>
         <div className="chat">
           <div className="msgs" id="ai-msgs" />

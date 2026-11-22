@@ -32,7 +32,7 @@ export default function DriftPage() {
     return () => { alive = false; };
   }, []);
   return (
-    <div style={{ maxWidth: 980, margin: '0 auto', padding: '0 24px 60px' }}>
+    <div style={{ maxWidth: 980, margin: '0 auto', padding: '90px 24px 60px' }}>
       <Nav active="Drift" />
       <h2 style={{ marginTop: 40 }}>Drift: registry vs cluster</h2>
       <div style={{ opacity: .7, fontSize: 14 }}>Compares the tenants the platform believes exist (its database) with what is actually running in Kubernetes. Read-only.</div>
