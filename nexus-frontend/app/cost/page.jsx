@@ -220,7 +220,7 @@ export default function CostPage() {
         <div className="eyebrow"><b>08</b>AWS Cost Comparison</div>
         <h1 className="h1">What this would cost on AWS</h1>
         <p className="lead">
-          Eight real tenants, measured on this node, priced against dated AWS list prices
+          The tenants deployed now, measured on this cluster, priced against dated AWS list prices
           for {d.region.label}. Three models, because the answer depends on a modelling
           choice worth 5&times; — not on a measurement.
         </p>
@@ -273,7 +273,7 @@ export default function CostPage() {
             <div className="note"><b>Memory leads deliberately.</b> {OR.note}</div>
             <div className="note" style={{ color: 'var(--amber)' }}>
               The CPU ratio is a live snapshot and moves with load — it reads {OR.cpu_x}×
-              now and was ~507× at overnight idle, because idle CPU is near zero and the
+              now and varies with load, because idle CPU is near zero and the
               ratio is therefore unstable by construction. Memory stays ~{OR.memory_x}×.
               Quote the memory figure if you quote only one.
             </div>

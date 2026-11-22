@@ -266,7 +266,7 @@ export default function InfrastructurePage() {
                     </div>
                   ))}
                 </div>
-                <div className="hint">tap an orb to kill it \u00b7 watch it self-heal</div>
+                <div className="hint">tap an orb to kill it · watch it self-heal</div>
               </div>
             );
           })}
@@ -274,7 +274,7 @@ export default function InfrastructurePage() {
 
         <div className="log">
           <div className="lh"><div className="t">CLUSTER LOG // <b>kubectl + hpa + scheduler</b></div><div className="live"><i />LIVE</div></div>
-          <div className="body" id="inf-log"><div className="l d ph">Real cluster \u00b7 surge, assign, or tap an orb to kill a pod.</div></div>
+          <div className="body" id="inf-log"><div className="l d ph">Real cluster · surge, assign, or tap an orb to kill a pod.</div></div>
         </div>
       </div>
     </div>
