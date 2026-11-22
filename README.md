@@ -38,7 +38,7 @@ The default containerd AppArmor profile denied the postmaster's signal to its ch
 
 - Two servers in one site, no SLA. The database and its volume are on one node.
 - Each dump is also copied to `orca` (restricted rsync key, checksum-verified), which holds the Postgres volume too, so losing both machines or the site loses everything. Restoring one tenant alone is untested.
-- The backend connects to Postgres as a superuser.
+- The backend connects to Postgres as `nexus_app` (CREATEROLE, not a superuser), so a compromise cannot run programs or read server files, but it can still create roles. Restart the backend after any database role or ownership change. Postgres 16 needs `GRANT <role> TO nexus_app WITH SET TRUE` when creating tenant roles.
 - `orca1` (control plane) has never been rebooted. Isolation has not been re-probed after an `orca1` reboot.
 - Cost page: hardware Rs 40,000 over 24 months, Rs 8/kWh, 80 W assumed (not measured), AWS prices dated 2026-08-03. Prometheus history is in memory and lost on restart.
 - GitHub token expiry dates were never checked directly.
