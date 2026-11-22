@@ -48,6 +48,12 @@ spec:
                   key: DB_PASSWORD
             - name: PGDATA
               value: /var/lib/postgresql/data/pgdata
+          # The default containerd AppArmor profile denies the postmaster's signal to its own
+          # checkpointer, so crash recovery after an unclean shutdown died with
+          # 'could not signal for checkpoint: Permission denied' (seen after rebooting orca).
+          securityContext:
+            appArmorProfile:
+              type: Unconfined
           readinessProbe:
             exec:
               command: ["pg_isready", "-U", "nexus", "-d", "nexus", "-h", "127.0.0.1"]
