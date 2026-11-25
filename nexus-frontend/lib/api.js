@@ -239,3 +239,15 @@ export async function login(username, password) {
     return { ok: r.ok, status: r.status, data };
   } catch (e) { return { ok: false, error: String(e), data: null }; }
 }
+
+export async function getTenantLogs(id, { pod, previous, tail } = {}) {
+  const q = new URLSearchParams();
+  if (pod) q.set('pod', pod);
+  if (previous) q.set('previous', '1');
+  if (tail) q.set('tail', String(tail));
+  try {
+    const r = await authedFetch(`${API_BASE}/api/tenants/${id}/logs/?${q.toString()}`);
+    const data = await r.json().catch(() => ({}));
+    return { ok: r.ok, status: r.status, data };
+  } catch (e) { return { ok: false, error: String(e), data: null }; }
+}

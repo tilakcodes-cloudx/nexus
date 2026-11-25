@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Nav from '@/components/Nav';
 import LightningRing from '@/components/LightningRing';
-import { listTenants, createTenant, deleteTenant, infraMetrics } from '@/lib/api';
+import { listTenants, createTenant, deleteTenant, infraMetrics, getTenantLogs } from '@/lib/api';
 import { useRequireSuperAdmin } from '@/lib/guards';
 
 const CSS = `
@@ -101,6 +101,10 @@ const CSS = `
 .modalx .bar{display:flex;align-items:center;gap:10px;padding:11px 15px;border-bottom:1px solid var(--line);background:rgba(0,0,0,.4)}
 .modalx .bar .url{flex:1;font-family:'JetBrains Mono';font-size:11px;color:#bfeaff;background:rgba(0,0,0,.4);padding:6px 12px;border-radius:6px}
 .modalx .bar .x{cursor:pointer;color:var(--dim);font-size:18px}
+.modalx .logbox{width:min(980px,100%);height:min(620px,88vh);background:#0a0e18;border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column}
+.modalx .logtxt{flex:1;margin:0;padding:14px;overflow:auto;font-family:'JetBrains Mono';font-size:11px;line-height:1.55;color:#cfe8ff;white-space:pre-wrap;word-break:break-all}
+.modalx .lognote{padding:8px 15px;font-size:11px;color:var(--dim);border-top:1px solid var(--line)}
+.modalx .bar select{background:rgba(0,0,0,.4);color:#fff;border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:11px}
 .modalx iframe{flex:1;border:none;background:#fff;width:100%}
 `;
 
@@ -198,6 +202,16 @@ export default function TenantsPage() {
   const [envText, setEnvText] = useState('');
   const [wantDb, setWantDb] = useState(false);
   const [editing, setEditing] = useState(null);
+  const [logsFor, setLogsFor] = useState(null);
+  const [logData, setLogData] = useState(null);
+  const [logBusy, setLogBusy] = useState(false);
+  const [logPrev, setLogPrev] = useState(false);
+  const loadLogs = async (tn, pod, prev) => {
+    setLogsFor(tn); setLogBusy(true);
+    const r = await getTenantLogs(tn.id, { pod, previous: prev, tail: 300 });
+    setLogData(r.ok ? r.data : { pods: [], pod: null, lines: '', detail: (r.data && r.data.detail) || ('request failed (' + r.status + ')') });
+    setLogBusy(false);
+  };
   const [html, setHtml] = useState('<h1>Welcome to Umbrella Corp</h1><p>Our tenant, live on NEXUS.</p>');
   // ONLY ever holds what the API returned. Starts empty, never seeded — see
   // the SEED note above. [] means "the API said zero"; tenantsErr non-null
@@ -463,6 +477,7 @@ export default function TenantsPage() {
               </div>
               <div className="cardacts">
                 <a className="go" href={'https://' + t.s} target="_blank" rel="noreferrer">Visit ↗</a>
+                {t.id ? <button className="go" style={{ background: 'none', border: 0, cursor: 'pointer' }} onClick={() => { setLogPrev(false); setLogData(null); loadLogs(t, null, false); }}>Logs</button> : null}
                 {t.id ? <button className="go" style={{ background: 'none', border: 0, cursor: 'pointer' }} onClick={() => {
                   setEditing(t); setName(t.n); setImage(t.image); setAppPort(String(t.port || 8080)); setHealthPath(t.health || '/');
                   setEnvText(Object.entries(t.env).map(([k, v]) => k + '=' + v).join('\n')); setWantDb(t.database); setHtml(t.html);
@@ -475,6 +490,24 @@ export default function TenantsPage() {
         </div>
         )}
       </div>
+
+      {logsFor && (
+        <div className="modalx" onClick={(e) => { if (e.target.classList.contains('modalx')) setLogsFor(null); }}>
+          <div className="logbox">
+            <div className="bar">
+              <b>Logs: {logsFor.n}</b>
+              <select value={(logData && logData.pod) || ''} onChange={(e) => loadLogs(logsFor, e.target.value, logPrev)}>
+                {(logData && logData.pods ? logData.pods : []).map((pd) => <option key={pd.name} value={pd.name}>{pd.name.slice(-5)} · {pd.phase} · {pd.restarts} restarts</option>)}
+              </select>
+              <label style={{ fontSize: 11 }}><input type="checkbox" style={{ width: 'auto', marginRight: 6 }} checked={logPrev} onChange={(e) => { setLogPrev(e.target.checked); loadLogs(logsFor, logData && logData.pod, e.target.checked); }} />previous run</label>
+              <button className="kcancel" onClick={() => loadLogs(logsFor, logData && logData.pod, logPrev)}>Refresh</button>
+              <span className="x" onClick={() => setLogsFor(null)}>×</span>
+            </div>
+            <pre className="logtxt">{logBusy ? 'loading…' : ((logData && logData.lines) || (logData && logData.detail) || 'no output')}</pre>
+            <div className="lognote">Logs can contain secrets your app prints. Showing the last 300 lines.</div>
+          </div>
+        </div>
+      )}
 
       {confirm && (
         <div className="modalx" onClick={(e) => { if (e.target.classList.contains('modalx')) setConfirm(null); }}>
