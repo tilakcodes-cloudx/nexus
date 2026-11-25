@@ -102,6 +102,49 @@ class TenantViewSet(viewsets.ModelViewSet):
             "domain": primary_domain.domain if primary_domain else None,
         })
 
+    @action(detail=True, methods=['get'])
+    def logs(self, request, pk=None):
+        """
+        GET /api/tenants/{id}/logs/?pod=<name>&tail=200&previous=1
+        Platform admins only. Reads the tenant's own pods; a pod name that is
+        not one of this tenant's pods is refused.
+        """
+        u = request.user
+        if not (getattr(u, 'is_superuser', False) or getattr(u, 'is_staff', False)):
+            return Response({'detail': 'admin only'}, status=403)
+        from kubernetes.client.exceptions import ApiException
+        from .k8s_provisioner import get_k8s_clients
+        tenant = self.get_object()
+        ns = 'tenant-%s' % tenant.schema_name
+        try:
+            tail = max(1, min(int(request.query_params.get('tail', 200)), 1000))
+        except ValueError:
+            tail = 200
+        previous = request.query_params.get('previous') in ('1', 'true')
+        core_v1 = get_k8s_clients()[0]
+        try:
+            items = core_v1.list_namespaced_pod(ns).items
+        except ApiException as e:
+            return Response({'detail': 'cannot list pods: %s' % e.reason}, status=502)
+        prefix = tenant.schema_name + '-app-'
+        pods = [{
+            'name': p.metadata.name,
+            'phase': p.status.phase,
+            'restarts': sum((c.restart_count or 0) for c in (p.status.container_statuses or [])),
+        } for p in items if p.metadata.name.startswith(prefix)]
+        if not pods:
+            return Response({'pods': [], 'pod': None, 'lines': ''})
+        want = request.query_params.get('pod') or pods[0]['name']
+        if want not in [p['name'] for p in pods]:
+            return Response({'detail': 'unknown pod for this tenant'}, status=404)
+        try:
+            text = core_v1.read_namespaced_pod_log(
+                name=want, namespace=ns, tail_lines=tail, previous=previous, timestamps=True)
+        except ApiException as e:
+            return Response({'pods': pods, 'pod': want, 'lines': '',
+                             'detail': 'no logs: %s' % (e.reason or e.status)})
+        return Response({'pods': pods, 'pod': want, 'lines': text[-64000:]})
+
 @api_view(['GET'])
 def infra_status(request):
     """
