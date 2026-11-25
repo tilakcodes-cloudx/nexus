@@ -197,6 +197,7 @@ export default function TenantsPage() {
   const [healthPath, setHealthPath] = useState('/');
   const [envText, setEnvText] = useState('');
   const [wantDb, setWantDb] = useState(false);
+  const [editing, setEditing] = useState(null);
   const [html, setHtml] = useState('<h1>Welcome to Umbrella Corp</h1><p>Our tenant, live on NEXUS.</p>');
   // ONLY ever holds what the API returned. Starts empty, never seeded — see
   // the SEED note above. [] means "the API said zero"; tenantsErr non-null
@@ -279,6 +280,8 @@ export default function TenantsPage() {
           // this field got wired up is that the card used to claim "Running"
           // unconditionally.
           status: t.status,
+          image: t.image || '', port: t.container_port, health: t.health_path, env: t.env || {},
+          secretNames: t.secret_env_names || [], database: !!t.database,
         })));
       } else {
         setBackend('demo');
@@ -384,7 +387,7 @@ export default function TenantsPage() {
 
         <div className="grid">
           <div className="card form">
-            <div className="field"><label>Company name</label><input value={name} onChange={(e) => setName(e.target.value)} /></div>
+            <div className="field"><label>Company name{editing ? ' (locked while redeploying)' : ''}</label><input value={name} disabled={!!editing} onChange={(e) => setName(e.target.value)} /></div>
             <div className="field"><label>Admin email</label><input value={email} onChange={(e) => setEmail(e.target.value)} /></div>
             <div className="field"><label>Theme color</label>
               <div className="swatchrow"><div className="swatch" style={{ background: color }} /><input className="mono" value={color} onChange={(e) => setColor(e.target.value)} style={{ flex: 1 }} /></div>
@@ -395,13 +398,14 @@ export default function TenantsPage() {
             <div className="field"><label>Tenant website (index.html)</label><textarea value={html} onChange={(e) => setHtml(e.target.value)} /></div>
             <div className="field"><label>Your app image (optional; leave blank for the static page above)</label><input className="mono" placeholder="traefik/whoami:v1.10" value={image} onChange={(e) => setImage(e.target.value)} /></div>
             {image.trim() && (<>
+              {editing && <div className="field"><label style={{ color: '#fbbf24' }}>Redeploying {editing.schema}. Secrets are replaced as a set: re-enter every secret you want to keep{editing.secretNames.length ? ' (currently: ' + editing.secretNames.join(', ') + ')' : ''}, or it is removed. <a href="#" onClick={(e) => { e.preventDefault(); setEditing(null); setName('Umbrella Corp'); setImage(''); setEnvText(''); setWantDb(false); }}>Cancel</a></label></div>}
               <div className="field"><label>App port (1024-65535)</label><input className="mono" value={appPort} onChange={(e) => setAppPort(e.target.value)} /></div>
               <div className="field"><label>Health check path</label><input className="mono" value={healthPath} onChange={(e) => setHealthPath(e.target.value)} /></div>
               <div className="field"><label>Environment variables, one NAME=value per line. Prefix a line with secret: to store it as a secret (example: secret:API_KEY=value)</label><textarea value={envText} onChange={(e) => setEnvText(e.target.value)} /></div>
-              <div className="field"><label><input type="checkbox" checked={wantDb} onChange={(e) => setWantDb(e.target.checked)} style={{ width: 'auto', marginRight: 8 }} />Give my app a Postgres database (credentials are injected as DATABASE_URL, PGHOST, PGUSER, PGPASSWORD)</label></div>
+              <div className="field"><label><input type="checkbox" checked={wantDb} disabled={!!editing} onChange={(e) => setWantDb(e.target.checked)} style={{ width: 'auto', marginRight: 8 }} />Give my app a Postgres database (credentials are injected as DATABASE_URL, PGHOST, PGUSER, PGPASSWORD)</label></div>
             </>)}
             <div className="field"><label>Subdomain</label><input className="mono" value={sub} readOnly /></div>
-            <button className="deploy" disabled={running} onClick={deploy}>{running ? '▸ DEPLOYING…' : '▸ DEPLOY TENANT'}</button>
+            <button className="deploy" disabled={running} onClick={deploy}>{running ? '▸ DEPLOYING…' : (editing ? '▸ REDEPLOY' : '▸ DEPLOY TENANT')}</button>
           </div>
 
           <div className="card term">
@@ -459,6 +463,11 @@ export default function TenantsPage() {
               </div>
               <div className="cardacts">
                 <a className="go" href={'https://' + t.s} target="_blank" rel="noreferrer">Visit ↗</a>
+                {t.id ? <button className="go" style={{ background: 'none', border: 0, cursor: 'pointer' }} onClick={() => {
+                  setEditing(t); setName(t.n); setImage(t.image); setAppPort(String(t.port || 8080)); setHealthPath(t.health || '/');
+                  setEnvText(Object.entries(t.env).map(([k, v]) => k + '=' + v).join('\n')); setWantDb(t.database); setHtml(t.html);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}>Edit</button> : null}
                 {t.id ? <button className="del" onClick={() => { setConfirm(t); setTyped(''); }}>Delete</button> : null}
               </div>
             </div>
