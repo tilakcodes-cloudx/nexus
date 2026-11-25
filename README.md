@@ -13,7 +13,9 @@ Dashboard > Tenants. Leave the image blank for a static page, or give a **public
 - Custom images are scanned by Trivy running as a Kubernetes Job in the `scanner` namespace. A CRITICAL finding with a fix available is refused. If the scan cannot run, the image is refused. The deployed image is pinned to the digest that was scanned. The default platform image is not gated.
 - Tenant pods run non-root (uid 10101), with a read-only root filesystem, no capabilities and no service-account token. Apps must write only to `/tmp`.
 - A database option creates role and schema `app_<tenant>` in the platform Postgres (5 connections, 30 s statement timeout, no access to other schemas), with credentials injected from a Secret as `DATABASE_URL` and `PG*`.
-- Create-only settings (image, port, health path, env, database) cannot be changed by redeploy.
+- Redeploy: submitting an existing tenant again can change the image (re-scanned; a refused image leaves the running one untouched), port, health path and env. Removed env vars are removed, and the replica count is kept. The database option is create-only.
+- Secrets: env lines prefixed `secret:` (or `secret_env` in the API) are stored in a Kubernetes Secret `<tenant>-env`, never in the tenant row or Deployment spec; the API returns names only. Sending `secret_env` replaces the whole set. Tenants created before this keep plain-text env until recreated.
+- The injected `DATABASE_URL` uses `sslmode=disable`: the platform Postgres has no SSL, so traffic to it is unencrypted inside the cluster.
 
 ## Operating it
 
