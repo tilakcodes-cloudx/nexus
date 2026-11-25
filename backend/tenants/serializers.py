@@ -227,7 +227,6 @@ class TenantSerializer(serializers.ModelSerializer):
         # image that is about to be rejected anyway.
         if existing:
             requested_image = (validated_data.pop('image', None) or '').strip()
-            secret_env = validated_data.pop('secret_env', None)
             if 'database' in validated_data:
                 _db = validated_data.pop('database')
                 if _db != existing.database:
