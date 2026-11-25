@@ -267,7 +267,7 @@ def ensure_tenant_isolation(core_v1, networking_v1, namespace_name: str, schema_
     return result
 
 
-def build_tenant_deployment(schema_name: str, html_hash: str, image: str = None, port: int = None, health_path: str = '/', env: dict = None, database: bool = False):
+def build_tenant_deployment(schema_name: str, html_hash: str, image: str = None, port: int = None, health_path: str = '/', env: dict = None, database: bool = False, secret_names: list = None):
     """
     Build the tenant Deployment. PURE — constructs and returns the object, talks
     to nothing. Extracted from provision_tenant_namespace() on 2026-08-04 so the
@@ -389,7 +389,8 @@ def build_tenant_deployment(schema_name: str, html_hash: str, image: str = None,
                             # never serves a stale cached layer under a reused tag.
                             image_pull_policy="Always",
                             env=[client.V1EnvVar(name=k, value=str(v)) for k, v in sorted((env or {}).items())] or None,
-                            env_from=([client.V1EnvFromSource(secret_ref=client.V1SecretEnvSource(name=f"{schema_name}-db"))] if database else None),
+                            env_from=(([client.V1EnvFromSource(secret_ref=client.V1SecretEnvSource(name=f"{schema_name}-db"))] if database else [])
+                                      + ([client.V1EnvFromSource(secret_ref=client.V1SecretEnvSource(name=f"{schema_name}-env"))] if secret_names else [])) or None,
                             ports=[client.V1ContainerPort(
                                 container_port=(port or TENANT_CONTAINER_PORT), name="http",
                             )],
@@ -507,7 +508,7 @@ def spawn_service_rollout(schema_name: str):
     return proc
 
 
-def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str = None, port: int = None, health_path: str = '/', env: dict = None, database: bool = False):
+def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str = None, port: int = None, health_path: str = '/', env: dict = None, database: bool = False, secret_env: dict = None, secret_names: list = None):
     """
     Creates a real Kubernetes namespace + Deployment + Service for a tenant.
     This is what makes 'Deploying containers... Starting pods...' real.
@@ -586,7 +587,22 @@ def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str
     deployment_name = f"{schema_name}-app"
     # Falsy image -> TENANT_IMAGE, so a tenant provisioned before this parameter
     # existed emits exactly the spec it always did.
-    deployment = build_tenant_deployment(schema_name, html_hash, image=image, port=port, health_path=health_path, env=env, database=database)
+    deployment = build_tenant_deployment(schema_name, html_hash, image=image, port=port, health_path=health_path, env=env, database=database, secret_names=secret_names)
+    if secret_names:
+        import hashlib as _h
+        deployment.spec.template.metadata.annotations['nexus/secret-names'] = _h.sha256(','.join(secret_names).encode()).hexdigest()[:16]
+    # Secret values: written only when supplied. Replaces the whole Secret, so omitted names disappear.
+    if secret_env is not None:
+        _sname = f"{schema_name}-env"
+        _sec = client.V1Secret(metadata=client.V1ObjectMeta(name=_sname, namespace=namespace_name), type="Opaque", string_data=secret_env)
+        try:
+            core_v1.create_namespaced_secret(namespace=namespace_name, body=_sec)
+        except ApiException as e:
+            if e.status == 409:
+                _sec.data = None
+                core_v1.replace_namespaced_secret(name=_sname, namespace=namespace_name, body=_sec)
+            else:
+                raise
     try:
         apps_v1.create_namespaced_deployment(namespace=namespace_name, body=deployment)
     except ApiException as e:

@@ -54,6 +54,8 @@ class Tenant(TenantMixin):
     env = models.JSONField(default=dict, blank=True)
     # Opt-in: a Postgres role + schema for the tenant's app (see tenant_db.py). Create-only.
     database = models.BooleanField(default=False)
+    # Names only. Values live in the Kubernetes Secret <schema>-env and are never stored here.
+    secret_env_names = models.JSONField(default=list, blank=True)
 
     # ---- B3: the image scan gate's record of what it admitted ----------------
     # The digest-pinned reference actually deployed — the exact bytes Trivy

@@ -62,7 +62,7 @@ class TenantSerializer(serializers.ModelSerializer):
             'id', 'schema_name', 'name', 'admin_email',
             'theme_color', 'logo', 'country', 'status', 'created_on',
             'subdomain', 'site_html', 'username', 'password', 'image',
-            'container_port', 'health_path', 'env', 'database',
+            'container_port', 'health_path', 'env', 'database', 'secret_env', 'secret_env_names',
             # B3 verdict of record. Read-only: these are written by the scan
             # gate, never supplied by the caller — a client that could set
             # image_resolved could pin a digest nothing ever scanned, which is
@@ -96,6 +96,16 @@ class TenantSerializer(serializers.ModelSerializer):
         if not isinstance(value, str) or not HEALTH_PATH_RE.match(value):
             raise serializers.ValidationError(
                 'health_path must start with "/" and use only letters, digits and . _ ~ / % - (max 200 characters).')
+        return value
+
+    secret_env = serializers.DictField(child=serializers.CharField(allow_blank=False, max_length=1024), write_only=True, required=False)
+
+    def validate_secret_env(self, value):
+        if len(value) > ENV_MAX_ENTRIES:
+            raise serializers.ValidationError('secret_env has too many entries (max %d).' % ENV_MAX_ENTRIES)
+        for k in value:
+            if not ENV_NAME_RE.match(k) or k.startswith(ENV_RESERVED_PREFIXES):
+                raise serializers.ValidationError('secret_env name %r is invalid or reserved.' % (k,))
         return value
 
     def validate_env(self, value):
@@ -201,6 +211,7 @@ class TenantSerializer(serializers.ModelSerializer):
                 % (schema_name, ', '.join(sorted(RESERVED_SUBDOMAINS))))})
 
         existing = Tenant.objects.filter(schema_name=schema_name).first()
+        secret_env = validated_data.pop('secret_env', None)
 
         # ---- B3 IMAGE GATE — runs BEFORE anything is created ----------------
         # Placement is load-bearing, not stylistic. Tenant.objects.create() also
@@ -216,6 +227,7 @@ class TenantSerializer(serializers.ModelSerializer):
         # image that is about to be rejected anyway.
         if existing:
             requested_image = (validated_data.pop('image', None) or '').strip()
+            secret_env = validated_data.pop('secret_env', None)
             if 'database' in validated_data:
                 _db = validated_data.pop('database')
                 if _db != existing.database:
@@ -282,6 +294,8 @@ class TenantSerializer(serializers.ModelSerializer):
                 existing.image_scanned_at = timezone.now()
             for _k, _v in _changed.items():
                 setattr(existing, _k, _v)
+            if secret_env is not None:
+                existing.secret_env_names = sorted(secret_env)
             existing.save()
             tenant = existing
         else:
@@ -289,6 +303,7 @@ class TenantSerializer(serializers.ModelSerializer):
             tenant = Tenant.objects.create(
                 schema_name=schema_name,
                 status="provisioning",
+                secret_env_names=sorted(secret_env or {}),
                 **validated_data
             )
             # Internal domain (kept for backward compat) + REAL public domain.
@@ -336,6 +351,8 @@ class TenantSerializer(serializers.ModelSerializer):
             health_path=tenant.health_path,
             env=tenant.env,
             database=tenant.database,
+            secret_env=secret_env,
+            secret_names=tenant.secret_env_names,
         )
         tenant.status = "active"
         tenant.save(update_fields=["status"])
