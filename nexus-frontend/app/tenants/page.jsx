@@ -329,8 +329,9 @@ export default function TenantsPage() {
 
     // fire the real backend call in parallel (non-blocking for the animation)
     const env = {};
-    for (const line of envText.split('\n')) { const t = line.trim(); if (!t) continue; const i = t.indexOf('='); if (i > 0) env[t.slice(0, i).trim()] = t.slice(i + 1); }
-    const apiPromise = createTenant({ name, admin_email: email, theme_color: color, logo, subdomain: shortSub, site_html: html, image: image.trim(), container_port: parseInt(appPort, 10), health_path: healthPath.trim() || '/', env, database: wantDb });
+    const secret_env = {};
+    for (const line of envText.split('\n')) { let t = line.trim(); if (!t) continue; const sec = t.startsWith('secret:'); if (sec) t = t.slice(7).trim(); const i = t.indexOf('='); if (i > 0) (sec ? secret_env : env)[t.slice(0, i).trim()] = t.slice(i + 1); }
+    const apiPromise = createTenant({ name, admin_email: email, theme_color: color, logo, subdomain: shortSub, site_html: html, image: image.trim(), container_port: parseInt(appPort, 10), health_path: healthPath.trim() || '/', env, secret_env, database: wantDb });
 
     let i = 0;
     const next = () => {
@@ -396,7 +397,7 @@ export default function TenantsPage() {
             {image.trim() && (<>
               <div className="field"><label>App port (1024-65535)</label><input className="mono" value={appPort} onChange={(e) => setAppPort(e.target.value)} /></div>
               <div className="field"><label>Health check path</label><input className="mono" value={healthPath} onChange={(e) => setHealthPath(e.target.value)} /></div>
-              <div className="field"><label>Environment variables, one NAME=value per line (not for secrets)</label><textarea value={envText} onChange={(e) => setEnvText(e.target.value)} /></div>
+              <div className="field"><label>Environment variables, one NAME=value per line. Prefix a line with secret: to store it as a secret (example: secret:API_KEY=value)</label><textarea value={envText} onChange={(e) => setEnvText(e.target.value)} /></div>
               <div className="field"><label><input type="checkbox" checked={wantDb} onChange={(e) => setWantDb(e.target.checked)} style={{ width: 'auto', marginRight: 8 }} />Give my app a Postgres database (credentials are injected as DATABASE_URL, PGHOST, PGUSER, PGPASSWORD)</label></div>
             </>)}
             <div className="field"><label>Subdomain</label><input className="mono" value={sub} readOnly /></div>
