@@ -143,8 +143,10 @@ class TenantViewSet(viewsets.ModelViewSet):
                 timestamps=True, _preload_content=False)
             text = resp.data.decode('utf-8', 'replace')
         except ApiException as e:
-            return Response({'pods': pods, 'pod': want, 'lines': '',
-                             'detail': 'no logs: %s' % (e.reason or e.status)})
+            msg = ('This pod has not restarted, so there is no previous run. '
+                   'Pick a pod with restarts above 0, or untick "previous run".'
+                   if previous and e.status == 400 else 'no logs: %s' % (e.reason or e.status))
+            return Response({'pods': pods, 'pod': want, 'lines': '', 'detail': msg})
         return Response({'pods': pods, 'pod': want, 'lines': text[-64000:]})
 
 @api_view(['GET'])

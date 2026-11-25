@@ -104,6 +104,8 @@ const CSS = `
 .modalx .logbox{width:min(980px,100%);height:min(620px,88vh);background:#0a0e18;border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column}
 .modalx .logtxt{flex:1;margin:0;padding:14px;overflow:auto;font-family:'JetBrains Mono';font-size:11px;line-height:1.55;color:#cfe8ff;white-space:pre-wrap;word-break:break-all}
 .modalx .lognote{padding:8px 15px;font-size:11px;color:var(--dim);border-top:1px solid var(--line)}
+.modalx .bar button{background:rgba(255,255,255,.06);border:1px solid var(--line);color:#c9d3e0;border-radius:8px;padding:5px 12px;font-size:11px;cursor:pointer}
+.modalx .bar button:hover{border-color:#22e0ff;color:#fff}
 .modalx .bar select{background:rgba(0,0,0,.4);color:#fff;border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:11px}
 .modalx iframe{flex:1;border:none;background:#fff;width:100%}
 `;
