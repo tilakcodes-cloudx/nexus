@@ -215,20 +215,22 @@ class TenantSerializer(serializers.ModelSerializer):
         # first deploy. Scanning validated_data on a redeploy would scan an
         # image that is about to be rejected anyway.
         if existing:
-            requested_image = validated_data.pop('image', None)
+            requested_image = (validated_data.pop('image', None) or '').strip()
+            if 'database' in validated_data:
+                _db = validated_data.pop('database')
+                if _db != existing.database:
+                    raise serializers.ValidationError({'database': (
+                        'database is create-only and cannot be changed on redeploy. Tenant %r has %r. '
+                        'Delete and recreate the tenant to change it.' % (schema_name, existing.database))})
+            # A different image is scanned like a new one. A refusal raises here,
+            # before anything on the row or in the cluster has been touched.
+            new_image_verdict = None
             if requested_image and requested_image != existing.image:
-                raise serializers.ValidationError({'image': (
-                    'Image is create-only and cannot be changed on redeploy. '
-                    'Tenant %r is currently on %r. Delete and recreate the '
-                    'tenant to change its image.'
-                    % (schema_name, existing.image or '<platform default>'))})
-            for _f in ('container_port', 'health_path', 'env', 'database'):
+                new_image_verdict = self._run_image_gate(requested_image)
+            _changed = {}
+            for _f in ('container_port', 'health_path', 'env'):
                 if _f in validated_data:
-                    _new = validated_data.pop(_f)
-                    if _new != getattr(existing, _f):
-                        raise serializers.ValidationError({_f: (
-                            '%s is create-only and cannot be changed on redeploy. Tenant %r has %r. '
-                            'Delete and recreate the tenant to change it.' % (_f, schema_name, getattr(existing, _f)))})
+                    _changed[_f] = validated_data.pop(_f)
             effective_image = existing.image or ''
             resolved_image = existing.image_resolved or ''
         else:
@@ -273,6 +275,13 @@ class TenantSerializer(serializers.ModelSerializer):
                 if field in validated_data:
                     setattr(existing, field, validated_data[field])
             existing.status = "provisioning"
+            if new_image_verdict is not None:
+                existing.image = requested_image
+                existing.image_resolved = new_image_verdict['resolved']
+                existing.image_scan_summary = new_image_verdict['summary'][:512]
+                existing.image_scanned_at = timezone.now()
+            for _k, _v in _changed.items():
+                setattr(existing, _k, _v)
             existing.save()
             tenant = existing
         else:

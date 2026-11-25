@@ -593,7 +593,13 @@ def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str
         if e.status == 409:
             # Redeploy: patch so the new site-hash annotation rolls the pods,
             # remounting the refreshed ConfigMap so updated HTML goes live.
-            apps_v1.patch_namespaced_deployment(
+            # REPLACE, not patch: a patch merges env lists by name, so a variable
+            # removed in the form stayed in the pod. Keep the live replica count,
+            # because the HPA owns that field.
+            _live = apps_v1.read_namespaced_deployment(name=deployment_name, namespace=namespace_name)
+            if _live.spec and _live.spec.replicas:
+                deployment.spec.replicas = _live.spec.replicas
+            apps_v1.replace_namespaced_deployment(
                 name=deployment_name, namespace=namespace_name, body=deployment
             )
         else:
