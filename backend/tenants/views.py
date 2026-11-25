@@ -138,8 +138,10 @@ class TenantViewSet(viewsets.ModelViewSet):
         if want not in [p['name'] for p in pods]:
             return Response({'detail': 'unknown pod for this tenant'}, status=404)
         try:
-            text = core_v1.read_namespaced_pod_log(
-                name=want, namespace=ns, tail_lines=tail, previous=previous, timestamps=True)
+            resp = core_v1.read_namespaced_pod_log(
+                name=want, namespace=ns, tail_lines=tail, previous=previous,
+                timestamps=True, _preload_content=False)
+            text = resp.data.decode('utf-8', 'replace')
         except ApiException as e:
             return Response({'pods': pods, 'pod': want, 'lines': '',
                              'detail': 'no logs: %s' % (e.reason or e.status)})
