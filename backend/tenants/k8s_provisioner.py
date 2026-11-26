@@ -270,6 +270,18 @@ def ensure_tenant_isolation(core_v1, networking_v1, namespace_name: str, schema_
 from .registry_auth import pull_secret_allowed as _pull_ok
 
 
+def tenant_hosts(schema_name):
+    """Hostnames a tenant is served on: its own subdomain, plus the bare base
+    domain and www.<base> for the ONE tenant named by NEXUS_APEX_TENANT (the
+    landing page). Exact match only; unset means nobody gets the apex."""
+    hosts = [tenant_host(schema_name)]
+    apex = os.environ.get("NEXUS_APEX_TENANT", "").strip().lower()
+    if apex and schema_name == apex:
+        base = os.environ.get("NEXUS_BASE_DOMAIN", "").strip().strip(".")
+        hosts += [base, "www." + base]
+    return hosts
+
+
 def build_tenant_deployment(schema_name: str, html_hash: str, image: str = None, port: int = None, health_path: str = '/', env: dict = None, database: bool = False, secret_names: list = None):
     """
     Build the tenant Deployment. PURE — constructs and returns the object, talks
@@ -713,6 +725,11 @@ def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str
             ]
         ),
     )
+    import copy as _copy
+    for _h in tenant_hosts(schema_name)[1:]:
+        _r = _copy.deepcopy(ingress.spec.rules[0])
+        _r.host = _h
+        ingress.spec.rules.append(_r)
     try:
         networking_v1.create_namespaced_ingress(namespace=namespace_name, body=ingress)
     except ApiException as e:

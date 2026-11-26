@@ -310,6 +310,12 @@ class TenantSerializer(serializers.ModelSerializer):
                 domain=tenant_host(schema_name), tenant=tenant,
                 defaults={'is_primary': True},
             )
+            from .k8s_provisioner import tenant_hosts as _tenant_hosts
+            for _h in _tenant_hosts(schema_name)[1:]:
+                _d, _ = Domain.objects.get_or_create(domain=_h, defaults={'tenant': tenant, 'is_primary': False})
+                if _d.tenant_id != tenant.id:
+                    import logging
+                    logging.getLogger(__name__).warning('apex host %s already belongs to another tenant; not remapped', _h)
             # Create the tenant's login user (global table, linked to this tenant).
             if username and password and not TenantUser.objects.filter(username=username).exists():
                 TenantUser.objects.create_user(
