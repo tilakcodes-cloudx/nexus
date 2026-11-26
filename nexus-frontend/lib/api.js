@@ -251,3 +251,24 @@ export async function getTenantLogs(id, { pod, previous, tail } = {}) {
     return { ok: r.ok, status: r.status, data };
   } catch (e) { return { ok: false, error: String(e), data: null }; }
 }
+
+
+export async function startBuild({ git_url, ref, subdomain }) {
+  try {
+    const r = await authedFetch(`${API_BASE}/api/builds/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ git_url, ref, subdomain }),
+    });
+    const data = await r.json().catch(() => ({}));
+    return { ok: r.ok, status: r.status, data };
+  } catch (e) { return { ok: false, status: 0, data: { detail: 'network error' } }; }
+}
+
+export async function getBuild(id) {
+  try {
+    const r = await authedFetch(`${API_BASE}/api/builds/${encodeURIComponent(id)}/`);
+    const data = await r.json().catch(() => ({}));
+    return { ok: r.ok, status: r.status, data };
+  } catch (e) { return { ok: false, status: 0, data: { detail: 'network error' } }; }
+}

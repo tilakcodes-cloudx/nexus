@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Nav from '@/components/Nav';
 import LightningRing from '@/components/LightningRing';
-import { listTenants, createTenant, deleteTenant, infraMetrics, getTenantLogs } from '@/lib/api';
+import { listTenants, createTenant, deleteTenant, infraMetrics, getTenantLogs, startBuild, getBuild } from '@/lib/api';
 import { useRequireSuperAdmin } from '@/lib/guards';
 
 const CSS = `
@@ -199,6 +199,11 @@ export default function TenantsPage() {
   const [color, setColor] = useState('#F43F5E');
   const [logo, setLogo] = useState('🛡️');
   const [image, setImage] = useState('');
+  const [gitUrl, setGitUrl] = useState('');
+  const [gitRef, setGitRef] = useState('');
+  const [buildState, setBuildState] = useState('');
+  const [buildLog, setBuildLog] = useState('');
+  const [buildBusy, setBuildBusy] = useState(false);
   const [appPort, setAppPort] = useState('8080');
   const [healthPath, setHealthPath] = useState('/');
   const [envText, setEnvText] = useState('');
@@ -339,6 +344,23 @@ export default function TenantsPage() {
   const setStep = (i, cls) => { const el = document.getElementById('st' + i); if (el) el.className = 'step' + (cls ? ' ' + cls : ''); const ic = el?.querySelector('.ic'); if (ic) ic.innerHTML = cls === 'run' ? '<span class="spinner"></span>' : cls === 'done' ? '✓' : (i + 1); };
   const logLine = (raw) => { const c = consoleRef.current; if (!c) return; if (c.firstChild?.classList?.contains('placeholder')) c.innerHTML = ''; const d = document.createElement('div'); d.className = 'l'; d.innerHTML = raw; c.appendChild(d); c.scrollTop = c.scrollHeight; };
 
+  const buildFromGit = async () => {
+    if (buildBusy) return;
+    const schema = sub.split('.')[0];
+    setBuildBusy(true); setBuildState('starting'); setBuildLog('');
+    const st = await startBuild({ git_url: gitUrl.trim(), ref: gitRef.trim(), subdomain: schema });
+    if (!st.ok) { setBuildState('failed'); setBuildLog((st.data && st.data.detail) || ('could not start the build (HTTP ' + st.status + ')')); setBuildBusy(false); return; }
+    for (let n = 0; n < 150; n++) {
+      await new Promise((r) => setTimeout(r, 4000));
+      const g = await getBuild(st.data.id);
+      if (!g.ok) { setBuildState('failed'); setBuildLog((g.data && g.data.detail) || 'lost track of the build'); break; }
+      setBuildState(g.data.state); setBuildLog(g.data.log || '');
+      if (g.data.state === 'succeeded') { setImage(g.data.image); break; }
+      if (g.data.state === 'failed') break;
+    }
+    setBuildBusy(false);
+  };
+
   const deploy = async () => {
     if (running) return;
     setRunning(true);
@@ -412,6 +434,20 @@ export default function TenantsPage() {
               <div className="logopick">{EMOJI.map((e) => <div key={e} className={'e' + (e === logo ? ' sel' : '')} onClick={() => setLogo(e)}>{e}</div>)}</div>
             </div>
             <div className="field"><label>Tenant website (index.html)</label><textarea value={html} onChange={(e) => setHtml(e.target.value)} /></div>
+            <div className="field"><label>Build from GitHub instead (public repo with a Dockerfile at its root; uses the subdomain above, so do not change it after building)</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input className="mono" style={{ flex: 2 }} placeholder="https://github.com/owner/repo" value={gitUrl} onChange={(e) => setGitUrl(e.target.value)} />
+                <input className="mono" style={{ flex: 1 }} placeholder="branch or tag (optional)" value={gitRef} onChange={(e) => setGitRef(e.target.value)} />
+                <button type="button" disabled={buildBusy || !gitUrl.trim()} onClick={buildFromGit}>{buildBusy ? 'Building…' : 'Build'}</button>
+              </div>
+              {buildState && (<>
+                <div style={{ marginTop: 6, fontSize: 12, color: buildState === 'succeeded' ? '#4ade80' : buildState === 'failed' ? '#f87171' : '#fbbf24' }}>
+                  Build {buildState}{buildState === 'succeeded' ? ': image filled in below. Now set the port and deploy.' : ''}
+                  {buildState === 'failed' && /could not read Username/.test(buildLog) ? ' (repo not found, or it is private; only public repos work for now)' : ''}
+                </div>
+                {buildLog && <pre style={{ marginTop: 6, maxHeight: 180, overflow: 'auto', background: '#0a0e18', borderRadius: 8, padding: 10, fontSize: 11, color: '#cfe8ff', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>{buildLog}</pre>}
+              </>)}
+            </div>
             <div className="field"><label>Your app image (optional; leave blank for the static page above)</label><input className="mono" placeholder="traefik/whoami:v1.10" value={image} onChange={(e) => setImage(e.target.value)} /></div>
             {image.trim() && (<>
               {editing && <div className="field"><label style={{ color: '#fbbf24' }}>Redeploying {editing.schema}. Secrets are replaced as a set: re-enter every secret you want to keep{editing.secretNames.length ? ' (currently: ' + editing.secretNames.join(', ') + ')' : ''}, or it is removed. <a href="#" onClick={(e) => { e.preventDefault(); setEditing(null); setName('Umbrella Corp'); setImage(''); setEnvText(''); setWantDb(false); }}>Cancel</a></label></div>}
