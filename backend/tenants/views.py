@@ -163,3 +163,40 @@ def infra_status(request):
         "requests_per_sec": 0,
         "note": "stub — live data wires in during Phase 3"
     })
+
+
+# ---- Build from GitHub (admin only) ---------------------------------------
+def _is_admin(user):
+    return bool(user and (user.is_superuser or user.is_staff))
+
+
+@api_view(['POST'])
+def build_start(request):
+    """POST /api/builds/  {git_url, ref?, subdomain}"""
+    if not _is_admin(request.user):
+        return Response({'detail': 'admin only'}, status=403)
+    from . import builds
+    from kubernetes.client.rest import ApiException
+    try:
+        out = builds.start_build(request.data.get('git_url'), request.data.get('ref'),
+                                 request.data.get('subdomain'))
+    except builds.BuildError as e:
+        return Response({'detail': str(e)}, status=400)
+    except ApiException as e:
+        return Response({'detail': 'cannot start build: %s' % (e.reason or e.status)}, status=502)
+    return Response(out, status=201)
+
+
+@api_view(['GET'])
+def build_status(request, job_id):
+    """GET /api/builds/<id>/ -> {id, state, log, image}"""
+    if not _is_admin(request.user):
+        return Response({'detail': 'admin only'}, status=403)
+    from . import builds
+    from kubernetes.client.rest import ApiException
+    try:
+        return Response(builds.get_build(job_id))
+    except builds.BuildError as e:
+        return Response({'detail': str(e)}, status=404)
+    except ApiException as e:
+        return Response({'detail': 'cannot read build: %s' % (e.reason or e.status)}, status=502)

@@ -52,3 +52,26 @@ spec:
     - type: Container
       default: { cpu: 500m, memory: 256Mi }
       defaultRequest: { cpu: 50m, memory: 64Mi }
+---
+# The backend may start builds and read their status/logs. It cannot read or
+# change any Secret in this namespace (the push token is only mounted by Jobs).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: nexus-build-runner, namespace: builder }
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: nexus-build-runner, namespace: builder }
+subjects:
+  - { kind: ServiceAccount, name: nexus-backend, namespace: nexus }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: nexus-build-runner }
