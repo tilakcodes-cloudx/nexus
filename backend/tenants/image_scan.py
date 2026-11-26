@@ -325,6 +325,24 @@ SCANNER_CACHE_PVC = 'trivy-cache'
 
 
 def _job_spec(name, image):
+    """Trivy Job; for NEXUS-built (private) images it also mounts the read-only pull credential."""
+    from kubernetes import client
+    from .registry_auth import is_private_ref, PULL_SECRET_NAME
+    job = _job_spec_base(name, image)
+    if is_private_ref(image):
+        pod = job.spec.template.spec
+        pod.volumes.append(client.V1Volume(
+            name='dockercfg',
+            secret=client.V1SecretVolumeSource(
+                secret_name=PULL_SECRET_NAME,
+                items=[client.V1KeyToPath(key='.dockerconfigjson', path='config.json')])))
+        c = pod.containers[0]
+        c.volume_mounts.append(client.V1VolumeMount(name='dockercfg', mount_path='/dockercfg', read_only=True))
+        c.env.append(client.V1EnvVar(name='DOCKER_CONFIG', value='/dockercfg'))
+    return job
+
+
+def _job_spec_base(name, image):
     from kubernetes import client
     return client.V1Job(
         metadata=client.V1ObjectMeta(name=name, namespace=SCANNER_NAMESPACE),
@@ -375,6 +393,12 @@ def scan_image(image, cache_dir=None, timeout=None, now=None):
         raise ImageScanError('could not reach the Kubernetes API to run the scan: %s' % exc)
 
     name = 'scan-' + uuid.uuid4().hex[:10]
+    from .registry_auth import is_private_ref, ensure_pull_secret
+    if is_private_ref(image):
+        try:
+            ensure_pull_secret(core, SCANNER_NAMESPACE)
+        except Exception as exc:
+            raise ImageScanError('could not provide registry credentials for the scan: %s' % exc)
     try:
         batch.create_namespaced_job(SCANNER_NAMESPACE, _job_spec(name, image))
     except Exception as exc:

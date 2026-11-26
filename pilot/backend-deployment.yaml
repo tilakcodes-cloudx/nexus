@@ -49,6 +49,11 @@ spec:
               value: ssmrvnexus.in
             - name: NEXUS_PROM_URL
               value: http://prometheus.monitoring.svc:9090
+            - name: GHCR_PULL_DOCKERCONFIG
+              valueFrom:
+                secretKeyRef:
+                  name: ghcr-pull
+                  key: .dockerconfigjson
       serviceAccountName: nexus-backend
       imagePullSecrets:
         - name: ghcr-secret

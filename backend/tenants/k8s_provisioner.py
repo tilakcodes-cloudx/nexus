@@ -267,6 +267,9 @@ def ensure_tenant_isolation(core_v1, networking_v1, namespace_name: str, schema_
     return result
 
 
+from .registry_auth import pull_secret_allowed as _pull_ok
+
+
 def build_tenant_deployment(schema_name: str, html_hash: str, image: str = None, port: int = None, health_path: str = '/', env: dict = None, database: bool = False, secret_names: list = None):
     """
     Build the tenant Deployment. PURE — constructs and returns the object, talks
@@ -336,6 +339,7 @@ def build_tenant_deployment(schema_name: str, html_hash: str, image: str = None,
                     # credential rather than trusting nothing to read it
                     # (CKV_K8S_38).
                     automount_service_account_token=False,
+                    image_pull_secrets=([client.V1LocalObjectReference(name='ghcr-pull')] if _pull_ok(image, schema_name) else None),
                     # Pod-level: every container here runs as the high uid
                     # above. fs_group makes the mounted ConfigMap readable by
                     # it AND the tmpfs volumes writable — see TENANT_RUN_AS_UID
@@ -603,6 +607,9 @@ def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str
                 core_v1.replace_namespaced_secret(name=_sname, namespace=namespace_name, body=_sec)
             else:
                 raise
+    if image and _pull_ok(image, schema_name):
+        from .registry_auth import ensure_pull_secret
+        ensure_pull_secret(core_v1, namespace_name)
     try:
         apps_v1.create_namespaced_deployment(namespace=namespace_name, body=deployment)
     except ApiException as e:
