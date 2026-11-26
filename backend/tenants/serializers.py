@@ -62,7 +62,7 @@ class TenantSerializer(serializers.ModelSerializer):
             'id', 'schema_name', 'name', 'admin_email',
             'theme_color', 'logo', 'country', 'status', 'created_on',
             'subdomain', 'site_html', 'username', 'password', 'image',
-            'container_port', 'health_path', 'env', 'database', 'volume_gb', 'volume_path', 'secret_env', 'secret_env_names',
+            'container_port', 'health_path', 'env', 'database', 'volume_gb', 'volume_path', 'services', 'secret_env', 'secret_env_names',
             # B3 verdict of record. Read-only: these are written by the scan
             # gate, never supplied by the caller — a client that could set
             # image_resolved could pin a digest nothing ever scanned, which is
@@ -91,6 +91,95 @@ class TenantSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 'container_port must be an integer from 1024 to 65535 (the container runs non-root and cannot bind lower ports).')
         return value
+
+    _SVC_RESERVED = frozenset({'app', 'hpa', 'ingress', 'site', 'db', 'env', 'data', 'svc', 'kubernetes', 'default'})
+
+    def _prepare_services(self, raw, schema_name, existing):
+        import re as _re
+
+        def _flat(d):
+            if isinstance(d, dict):
+                d = list(d.values())
+            if not isinstance(d, (list, tuple)):
+                d = [d]
+            return ' '.join(_flat(x) if isinstance(x, (dict, list, tuple)) else str(x) for x in d)
+
+        def bad(msg):
+            raise serializers.ValidationError({'services': msg})
+
+        if not isinstance(raw, list):
+            bad('services must be a list')
+        if len(raw) > 6:
+            bad('at most 6 extra services per tenant')
+        old = {}
+        for _s in ((existing.services if existing else None) or []):
+            if isinstance(_s, dict):
+                old[_s.get('name')] = _s
+        out, seen, total_rep, total_gb, gate_cache = [], set(), 0, 0, {}
+        for n, s in enumerate(raw, 1):
+            if not isinstance(s, dict):
+                bad('service #%d must be an object' % n)
+            name = str(s.get('name') or '').strip().lower()
+            if (not _re.match(r'^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$', name) or name in self._SVC_RESERVED
+                    or name.endswith('-app') or name == schema_name + '-svc'):
+                bad('service name %r must be up to 30 lowercase letters, digits or dashes, start with a letter, not end in -app, and not be one of: %s' % (name, ', '.join(sorted(self._SVC_RESERVED))))
+            if name in seen:
+                bad('duplicate service name %r' % name)
+            seen.add(name)
+
+            def check(fn, value, label):
+                try:
+                    return fn(value)
+                except serializers.ValidationError as e:
+                    bad('service %s %s: %s' % (name, label, _flat(e.detail)))
+
+            image = check(self.validate_image, str(s.get('image') or '').strip(), 'image')
+            if not image:
+                bad('service %s needs an image' % name)
+            try:
+                port = int(s.get('port'))
+                rep = int(s.get('replicas') or 1)
+                gb = int(s.get('volume_gb') or 0)
+            except (TypeError, ValueError):
+                bad('service %s: port, replicas and volume_gb must be numbers' % name)
+            port = check(self.validate_container_port, port, 'port')
+            hp = check(self.validate_health_path, s.get('health_path') or '/', 'health_path')
+            env = s.get('env') or {}
+            if (not isinstance(env, dict) or len(env) > 50
+                    or any(not _re.match(r'^[A-Za-z_][A-Za-z0-9_]{0,63}$', str(k)) for k in env)):
+                bad('service %s env must be an object of NAME: value pairs (max 50)' % name)
+            env = {str(k): str(v)[:2000] for k, v in env.items()}
+            if not 1 <= rep <= 3:
+                bad('service %s: replicas must be 1 to 3' % name)
+            if not 0 <= gb <= 20:
+                bad('service %s: volume_gb must be 0 to 20' % name)
+            vp = check(self.validate_volume_path, s.get('volume_path') or '/data', 'volume_path') if gb else '/data'
+            if gb:
+                rep = 1
+            prev = old.get(name)
+            if prev and (prev.get('volume_gb') or 0) and ((prev.get('volume_gb') or 0), prev.get('volume_path') or '/data') != (gb, vp):
+                bad('service %s: volume settings are create-only (it has %s GB at %s). Remove the service and add it again to change them.' % (name, prev.get('volume_gb'), prev.get('volume_path')))
+            total_rep += rep
+            total_gb += gb
+            # The scan result is ALWAYS ours; any digest the client sent is ignored.
+            if prev and prev.get('image') == image and prev.get('image_resolved'):
+                resolved, summ = prev['image_resolved'], prev.get('scan_summary', '')
+            else:
+                if image not in gate_cache:
+                    try:
+                        gate_cache[image] = self._run_image_gate(image)
+                    except serializers.ValidationError as e:
+                        bad('service %s refused: %s' % (name, _flat(e.detail)))
+                v = gate_cache[image]
+                resolved, summ = v['resolved'], v['summary'][:200]
+            out.append({'name': name, 'image': image, 'image_resolved': resolved, 'scan_summary': summ,
+                        'port': port, 'health_path': hp, 'env': env, 'replicas': rep,
+                        'volume_gb': gb, 'volume_path': vp})
+        if total_rep > 8:
+            bad('extra services may use at most 8 replicas in total')
+        if total_gb > 40:
+            bad('extra services may use at most 40 GB of volumes in total')
+        return out
 
     def validate_volume_gb(self, value):
         if value is None:
@@ -228,6 +317,10 @@ class TenantSerializer(serializers.ModelSerializer):
 
         existing = Tenant.objects.filter(schema_name=schema_name).first()
         secret_env = validated_data.pop('secret_env', None)
+        services_final = None
+        _raw_services = validated_data.pop('services', None)
+        if _raw_services is not None:
+            services_final = self._prepare_services(_raw_services, schema_name, existing)
 
         # ---- B3 IMAGE GATE — runs BEFORE anything is created ----------------
         # Placement is load-bearing, not stylistic. Tenant.objects.create() also
@@ -371,6 +464,9 @@ class TenantSerializer(serializers.ModelSerializer):
         # It is read from the ROW, never from validated_data, so the redeploy
         # path above cannot smuggle a new image past the create-only rule. Empty
         # -> the provisioner falls back to the digest-pinned TENANT_IMAGE.
+        if services_final is not None and (tenant.services or []) != services_final:
+            tenant.services = services_final
+            tenant.save(update_fields=['services'])
         provision_tenant_namespace(
             schema_name,
             site_html=tenant.site_html or "",
@@ -378,7 +474,7 @@ class TenantSerializer(serializers.ModelSerializer):
             port=tenant.container_port,
             health_path=tenant.health_path,
             env=tenant.env,
-            database=tenant.database, volume_gb=tenant.volume_gb, volume_path=tenant.volume_path,
+            database=tenant.database, volume_gb=tenant.volume_gb, volume_path=tenant.volume_path, services=(tenant.services or []),
             secret_env=secret_env,
             secret_names=tenant.secret_env_names,
         )

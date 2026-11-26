@@ -57,6 +57,8 @@ class Tenant(TenantMixin):
     # Persistent storage (create-only). 0 = none. See k8s_provisioner.build_tenant_deployment.
     volume_gb = models.PositiveIntegerField(default=0)
     volume_path = models.CharField(max_length=200, default='/data')
+    # Extra services (internal, reachable by name inside the tenant namespace). See serializers._prepare_services.
+    services = models.JSONField(default=list, blank=True)
     # Names only. Values live in the Kubernetes Secret <schema>-env and are never stored here.
     secret_env_names = models.JSONField(default=list, blank=True)
 

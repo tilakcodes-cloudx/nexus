@@ -472,7 +472,7 @@ def _hpa_bounds():
     two pods would corrupt data (SQLite, uploads). Everyone else is unchanged."""
     if _volume_ctx()[0]:
         return 1, 1
-    return TENANT_MIN_REPLICAS, TENANT_MAX_REPLICAS
+    return TENANT_MIN_REPLICAS, max(TENANT_MIN_REPLICAS, TENANT_MAX_REPLICAS - (getattr(_ctx, "extra_replicas", 0) or 0))
 
 
 def build_tenant_deployment(schema_name: str, html_hash: str, image: str = None, port: int = None, health_path: str = '/', env: dict = None, database: bool = False, secret_names: list = None):
@@ -488,6 +488,9 @@ def build_tenant_deployment(schema_name: str, html_hash: str, image: str = None,
         c.volume_mounts = list(c.volume_mounts or []) + [client.V1VolumeMount(name="data", mount_path=path)]
         dep.spec.replicas = 1
         dep.spec.strategy = client.V1DeploymentStrategy(type="Recreate")
+    if getattr(_ctx, "has_extras", False):
+        # A service named `api` would otherwise inject API_PORT=tcp://... into every pod.
+        dep.spec.template.spec.enable_service_links = False
     return dep
 
 
@@ -786,18 +789,116 @@ def _provision_tenant_namespace_base(schema_name: str, site_html: str = "", imag
     return namespace_name
 
 
-def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str = None, port: int = None, health_path: str = '/', env: dict = None, database: bool = False, secret_env: dict = None, secret_names: list = None, volume_gb: int = 0, volume_path: str = '/data'):
+EXTRA_LABEL = "nexus-extra-service"
+
+
+def _ensure_pvc(schema_name, pvc_name, gb):
+    core_v1 = get_k8s_clients()[0]
+    ns = f"tenant-{schema_name}"
+    res_cls = getattr(client, "V1VolumeResourceRequirements", client.V1ResourceRequirements)
+    pvc = client.V1PersistentVolumeClaim(
+        metadata=client.V1ObjectMeta(name=pvc_name, namespace=ns),
+        spec=client.V1PersistentVolumeClaimSpec(access_modes=["ReadWriteOnce"], resources=res_cls(requests={"storage": f"{int(gb)}Gi"})))
+    try:
+        core_v1.create_namespaced_persistent_volume_claim(namespace=ns, body=pvc)
+    except ApiException as e:
+        if e.status != 409:
+            raise
+
+
+def _apply_extra_services(schema_name, services, database, secret_names):
+    """Internal services of a tenant: each is `<tenant>-<name>` (Deployment) and `<name>` (Service),
+    so one service reaches another at http://<name>:<port>. The pod spec is the SAME builder the
+    main app uses (identical hardening) with only names, replicas and an optional volume changed."""
+    core_v1, apps_v1, autoscaling_v1, _net, _custom = get_k8s_clients()
+    ns = f"tenant-{schema_name}"
+    want = {s["name"] for s in services}
+    try:
+        for d in apps_v1.list_namespaced_deployment(ns, label_selector=EXTRA_LABEL).items:
+            if (d.metadata.labels or {}).get(EXTRA_LABEL) not in want:
+                apps_v1.delete_namespaced_deployment(d.metadata.name, ns)
+        for sv in core_v1.list_namespaced_service(ns, label_selector=EXTRA_LABEL).items:
+            if (sv.metadata.labels or {}).get(EXTRA_LABEL) not in want:
+                core_v1.delete_namespaced_service(sv.metadata.name, ns)
+    except ApiException as e:
+        if want:
+            raise
+        print(f"[nexus] {schema_name}: could not check for removed services ({e.status}); skipping", flush=True)
+    if not services:
+        return
+    if not _volume_ctx()[0]:
+        mx = max(TENANT_MIN_REPLICAS, TENANT_MAX_REPLICAS - sum(int(s.get("replicas") or 1) for s in services))
+        try:
+            autoscaling_v1.patch_namespaced_horizontal_pod_autoscaler(
+                name=f"{schema_name}-hpa", namespace=ns, body={"spec": {"maxReplicas": mx}})
+        except ApiException as e:
+            print(f"[nexus] {schema_name}: could not lower the autoscaler ceiling ({e.status}); extras share the quota", flush=True)
+    if any(_pull_ok(s["image_resolved"], schema_name) for s in services):
+        from .registry_auth import ensure_pull_secret
+        ensure_pull_secret(core_v1, ns)
+    for s in services:
+        name, dname = s["name"], f"{schema_name}-{s['name']}"
+        dep = _build_tenant_deployment_base(schema_name, "extra", image=s["image_resolved"], port=s["port"],
+                                            health_path=s["health_path"], env=s["env"], database=database,
+                                            secret_names=secret_names)
+        dep.metadata.name = dname
+        dep.metadata.labels = {EXTRA_LABEL: name}
+        dep.spec.selector.match_labels = {"app": dname}
+        dep.spec.template.metadata.labels = {"app": dname}
+        pod = dep.spec.template.spec
+        pod.enable_service_links = False
+        pod.containers[0].name = dname
+        dep.spec.replicas = int(s.get("replicas") or 1)
+        if s.get("volume_gb"):
+            pvc_name = f"{dname}-data"
+            _ensure_pvc(schema_name, pvc_name, s["volume_gb"])
+            pod.volumes = list(pod.volumes or []) + [client.V1Volume(
+                name="data", persistent_volume_claim=client.V1PersistentVolumeClaimVolumeSource(claim_name=pvc_name))]
+            pod.containers[0].volume_mounts = list(pod.containers[0].volume_mounts or []) + [
+                client.V1VolumeMount(name="data", mount_path=s["volume_path"])]
+            dep.spec.replicas = 1
+            dep.spec.strategy = client.V1DeploymentStrategy(type="Recreate")
+        try:
+            apps_v1.create_namespaced_deployment(namespace=ns, body=dep)
+        except ApiException as e:
+            if e.status != 409:
+                raise
+            apps_v1.replace_namespaced_deployment(name=dname, namespace=ns, body=dep)
+        svc = build_tenant_service(schema_name, port=s["port"])
+        svc.metadata.name = name
+        svc.metadata.labels = {EXTRA_LABEL: name}
+        svc.spec.selector = {"app": dname}
+        svc.spec.ports = [client.V1ServicePort(port=s["port"], target_port=s["port"])]
+        try:
+            core_v1.create_namespaced_service(namespace=ns, body=svc)
+        except ApiException as e:
+            if e.status != 409:
+                raise
+            live = core_v1.read_namespaced_service(name, ns)
+            same = (live.spec.selector == {"app": dname}
+                    and [(x.port, x.target_port) for x in (live.spec.ports or [])] == [(s["port"], s["port"])])
+            if not same:
+                core_v1.delete_namespaced_service(name, ns)
+                core_v1.create_namespaced_service(namespace=ns, body=svc)
+
+
+def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str = None, port: int = None, health_path: str = '/', env: dict = None, database: bool = False, secret_env: dict = None, secret_names: list = None, volume_gb: int = 0, volume_path: str = '/data', services: list = None):
     gb = int(volume_gb or 0) if image else 0
     _ctx.volume_gb, _ctx.volume_path = gb, (volume_path or "/data")
+    _ctx.has_extras = bool(services)
+    _ctx.extra_replicas = sum(int(x.get("replicas") or 1) for x in (services or []))
     try:
         result = _provision_tenant_namespace_base(schema_name, site_html=site_html, image=image, port=port,
                                                   health_path=health_path, env=env, database=database,
                                                   secret_env=secret_env, secret_names=secret_names)
         if gb:
             _ensure_tenant_volume(schema_name, gb)
+        if services is not None:
+            _apply_extra_services(schema_name, services, database, secret_names)
         return result
     finally:
         _ctx.volume_gb, _ctx.volume_path = 0, "/data"
+        _ctx.has_extras, _ctx.extra_replicas = False, 0
 
 
 def deprovision_tenant_namespace(schema_name: str):
