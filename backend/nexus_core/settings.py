@@ -69,6 +69,18 @@ ALLOWED_HOSTS = [
 
 CSRF_TRUSTED_ORIGINS = ['https://api.ssmrvnexus.in']
 
+# Deployment-specific hosts come from the environment, so the same image serves
+# any base domain. Unset = no change (the SSMRV values above/below still apply).
+import os as _os, re as _re
+def _env_host(name):
+    v = _os.environ.get(name, '').strip().strip('.').lower()
+    return v if _re.fullmatch(r'[a-z0-9]([a-z0-9.-]*[a-z0-9])?', v or '-') and v else ''
+_BASE, _API, _DASH = _env_host('NEXUS_BASE_DOMAIN'), _env_host('NEXUS_API_HOST'), _env_host('NEXUS_DASHBOARD_HOST')
+if _BASE:
+    ALLOWED_HOSTS.append('.' + _BASE)
+if _API:
+    CSRF_TRUSTED_ORIGINS.append('https://' + _API)
+
 # Application definition
 SHARED_APPS = [
     'daphne',
@@ -172,6 +184,8 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 # CORS - the pilot dashboard is the only browser origin that calls this API.
 CORS_ALLOW_ALL_ORIGINS = False
 CORS_ALLOWED_ORIGINS = ['https://app.ssmrvnexus.in']
+if _DASH:
+    CORS_ALLOWED_ORIGINS.append('https://' + _DASH)
 ASGI_APPLICATION = "nexus_core.asgi.application"
 
 CHANNEL_LAYERS = {

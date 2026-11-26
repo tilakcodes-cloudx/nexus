@@ -15,7 +15,7 @@ ENV_MAX_VALUE = 1024
 ENV_MAX_TOTAL = 8192
 ENV_RESERVED_PREFIXES = ('KUBERNETES_', 'NEXUS_')
 
-RESERVED_SUBDOMAINS = frozenset({'public', 'app', 'api', 'www', 'admin', 'mail', 'nexus', 'default'})
+RESERVED_SUBDOMAINS = frozenset({'public', 'app', 'api', 'www', 'admin', 'mail', 'nexus', 'default', 'edge'})
 from rest_framework import serializers
 from .models import Tenant, Domain
 from accounts.models import TenantUser
