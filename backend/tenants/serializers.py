@@ -62,7 +62,7 @@ class TenantSerializer(serializers.ModelSerializer):
             'id', 'schema_name', 'name', 'admin_email',
             'theme_color', 'logo', 'country', 'status', 'created_on',
             'subdomain', 'site_html', 'username', 'password', 'image',
-            'container_port', 'health_path', 'env', 'database', 'secret_env', 'secret_env_names',
+            'container_port', 'health_path', 'env', 'database', 'volume_gb', 'volume_path', 'secret_env', 'secret_env_names',
             # B3 verdict of record. Read-only: these are written by the scan
             # gate, never supplied by the caller — a client that could set
             # image_resolved could pin a digest nothing ever scanned, which is
@@ -91,6 +91,22 @@ class TenantSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 'container_port must be an integer from 1024 to 65535 (the container runs non-root and cannot bind lower ports).')
         return value
+
+    def validate_volume_gb(self, value):
+        if value is None:
+            return 0
+        if not 0 <= value <= 20:
+            raise serializers.ValidationError('volume_gb must be 0 (no volume) to 20.')
+        return value
+
+    def validate_volume_path(self, value):
+        import re as _re
+        v = (value or '/data').strip()
+        bad = ('/', '/etc', '/proc', '/sys', '/dev', '/usr', '/bin', '/sbin', '/lib', '/lib64', '/var/run', '/run', '/tmp', '/root', '/boot')
+        if (not _re.match(r'^/[A-Za-z0-9._/-]{0,199}$', v) or '..' in v or '//' in v
+                or any(v.rstrip('/') == b or v.startswith(b + '/') for b in bad)):
+            raise serializers.ValidationError('volume_path must be an absolute path such as /data and must not be a system directory (/, /etc, /usr, /proc, /sys, /dev, /tmp, ...).')
+        return v.rstrip('/') or '/data'
 
     def validate_health_path(self, value):
         if not isinstance(value, str) or not HEALTH_PATH_RE.match(value):
@@ -227,6 +243,11 @@ class TenantSerializer(serializers.ModelSerializer):
         # image that is about to be rejected anyway.
         if existing:
             requested_image = (validated_data.pop('image', None) or '').strip()
+            for _vf in ('volume_gb', 'volume_path'):
+                if _vf in validated_data:
+                    _vv = validated_data.pop(_vf)
+                    if _vv != getattr(existing, _vf):
+                        raise serializers.ValidationError({_vf: ('%s is create-only and cannot be changed on redeploy (tenant %r has %r). Delete and recreate the tenant to change it.' % (_vf, schema_name, getattr(existing, _vf)))})
             if 'database' in validated_data:
                 _db = validated_data.pop('database')
                 if _db != existing.database:
@@ -246,6 +267,8 @@ class TenantSerializer(serializers.ModelSerializer):
             resolved_image = existing.image_resolved or ''
         else:
             effective_image = validated_data.get('image') or ''
+            if validated_data.get('volume_gb') and not effective_image:
+                raise serializers.ValidationError({'volume_gb': 'Persistent storage needs your own app image; the static page has no writable disk. Set volume_gb to 0 or provide an image.'})
             resolved_image = ''
 
         verdict = None
@@ -355,7 +378,7 @@ class TenantSerializer(serializers.ModelSerializer):
             port=tenant.container_port,
             health_path=tenant.health_path,
             env=tenant.env,
-            database=tenant.database,
+            database=tenant.database, volume_gb=tenant.volume_gb, volume_path=tenant.volume_path,
             secret_env=secret_env,
             secret_names=tenant.secret_env_names,
         )

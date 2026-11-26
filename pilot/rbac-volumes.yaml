@@ -1,0 +1,16 @@
+# The backend creates one PersistentVolumeClaim per tenant that asks for storage.
+# create only: deleting is done by deleting the tenant namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: nexus-tenant-volumes }
+rules:
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: nexus-backend-volumes }
+subjects:
+  - { kind: ServiceAccount, name: nexus-backend, namespace: nexus }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: nexus-tenant-volumes }

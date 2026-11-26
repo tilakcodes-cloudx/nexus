@@ -282,7 +282,7 @@ def tenant_hosts(schema_name):
     return hosts
 
 
-def build_tenant_deployment(schema_name: str, html_hash: str, image: str = None, port: int = None, health_path: str = '/', env: dict = None, database: bool = False, secret_names: list = None):
+def _build_tenant_deployment_base(schema_name: str, html_hash: str, image: str = None, port: int = None, health_path: str = '/', env: dict = None, database: bool = False, secret_names: list = None):
     """
     Build the tenant Deployment. PURE — constructs and returns the object, talks
     to nothing. Extracted from provision_tenant_namespace() on 2026-08-04 so the
@@ -459,6 +459,53 @@ def build_tenant_deployment(schema_name: str, html_hash: str, image: str = None,
     )
 
 
+import threading as _threading
+_ctx = _threading.local()
+
+
+def _volume_ctx():
+    return (getattr(_ctx, "volume_gb", 0) or 0), (getattr(_ctx, "volume_path", "/data") or "/data")
+
+
+def _hpa_bounds():
+    """A tenant with a volume runs ONE replica: a ReadWriteOnce volume written by
+    two pods would corrupt data (SQLite, uploads). Everyone else is unchanged."""
+    if _volume_ctx()[0]:
+        return 1, 1
+    return TENANT_MIN_REPLICAS, TENANT_MAX_REPLICAS
+
+
+def build_tenant_deployment(schema_name: str, html_hash: str, image: str = None, port: int = None, health_path: str = '/', env: dict = None, database: bool = False, secret_names: list = None):
+    dep = _build_tenant_deployment_base(schema_name, html_hash, image=image, port=port, health_path=health_path,
+                                        env=env, database=database, secret_names=secret_names)
+    gb, path = _volume_ctx()
+    if gb and image:
+        spec = dep.spec.template.spec
+        spec.volumes = list(spec.volumes or []) + [client.V1Volume(
+            name="data",
+            persistent_volume_claim=client.V1PersistentVolumeClaimVolumeSource(claim_name=f"{schema_name}-data"))]
+        c = spec.containers[0]
+        c.volume_mounts = list(c.volume_mounts or []) + [client.V1VolumeMount(name="data", mount_path=path)]
+        dep.spec.replicas = 1
+        dep.spec.strategy = client.V1DeploymentStrategy(type="Recreate")
+    return dep
+
+
+def _ensure_tenant_volume(schema_name, gb):
+    core_v1 = get_k8s_clients()[0]
+    res_cls = getattr(client, "V1VolumeResourceRequirements", client.V1ResourceRequirements)
+    ns = f"tenant-{schema_name}"
+    pvc = client.V1PersistentVolumeClaim(
+        metadata=client.V1ObjectMeta(name=f"{schema_name}-data", namespace=ns),
+        spec=client.V1PersistentVolumeClaimSpec(
+            access_modes=["ReadWriteOnce"], resources=res_cls(requests={"storage": f"{int(gb)}Gi"})))
+    try:
+        core_v1.create_namespaced_persistent_volume_claim(namespace=ns, body=pvc)
+    except ApiException as e:
+        if e.status != 409:
+            raise
+
+
 def build_tenant_service(schema_name: str, port: int = None):
     """
     Build the tenant Service. PURE, same reasoning as build_tenant_deployment.
@@ -524,7 +571,7 @@ def spawn_service_rollout(schema_name: str):
     return proc
 
 
-def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str = None, port: int = None, health_path: str = '/', env: dict = None, database: bool = False, secret_env: dict = None, secret_names: list = None):
+def _provision_tenant_namespace_base(schema_name: str, site_html: str = "", image: str = None, port: int = None, health_path: str = '/', env: dict = None, database: bool = False, secret_env: dict = None, secret_names: list = None):
     """
     Creates a real Kubernetes namespace + Deployment + Service for a tenant.
     This is what makes 'Deploying containers... Starting pods...' real.
@@ -675,8 +722,8 @@ def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str
                 name=deployment_name,
             ),
             # Shared with the quota's `pods` ceiling — see the constants block.
-            min_replicas=TENANT_MIN_REPLICAS,
-            max_replicas=TENANT_MAX_REPLICAS,
+            min_replicas=_hpa_bounds()[0],
+            max_replicas=_hpa_bounds()[1],
             metrics=[
                 client.V2MetricSpec(
                     type="Resource",
@@ -737,6 +784,20 @@ def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str
             raise
 
     return namespace_name
+
+
+def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str = None, port: int = None, health_path: str = '/', env: dict = None, database: bool = False, secret_env: dict = None, secret_names: list = None, volume_gb: int = 0, volume_path: str = '/data'):
+    gb = int(volume_gb or 0) if image else 0
+    _ctx.volume_gb, _ctx.volume_path = gb, (volume_path or "/data")
+    try:
+        result = _provision_tenant_namespace_base(schema_name, site_html=site_html, image=image, port=port,
+                                                  health_path=health_path, env=env, database=database,
+                                                  secret_env=secret_env, secret_names=secret_names)
+        if gb:
+            _ensure_tenant_volume(schema_name, gb)
+        return result
+    finally:
+        _ctx.volume_gb, _ctx.volume_path = 0, "/data"
 
 
 def deprovision_tenant_namespace(schema_name: str):

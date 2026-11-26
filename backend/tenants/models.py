@@ -54,6 +54,9 @@ class Tenant(TenantMixin):
     env = models.JSONField(default=dict, blank=True)
     # Opt-in: a Postgres role + schema for the tenant's app (see tenant_db.py). Create-only.
     database = models.BooleanField(default=False)
+    # Persistent storage (create-only). 0 = none. See k8s_provisioner.build_tenant_deployment.
+    volume_gb = models.PositiveIntegerField(default=0)
+    volume_path = models.CharField(max_length=200, default='/data')
     # Names only. Values live in the Kubernetes Secret <schema>-env and are never stored here.
     secret_env_names = models.JSONField(default=list, blank=True)
 
