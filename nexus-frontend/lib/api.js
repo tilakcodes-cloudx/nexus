@@ -33,7 +33,7 @@ export async function listTenants() {
   } catch (e) { return { ok: false, error: String(e), data: null }; }
 }
 
-export async function createTenant({ name, admin_email, theme_color, logo, subdomain, site_html, country, image, container_port, health_path, env, database, secret_env }) {
+export async function createTenant({ name, admin_email, theme_color, logo, subdomain, site_html, country, image, container_port, health_path, env, database, secret_env, volume_gb, volume_path }) {
   try {
     const r = await authedFetch(`${API_BASE}/api/tenants/`, {
       method: 'POST',
@@ -42,7 +42,7 @@ export async function createTenant({ name, admin_email, theme_color, logo, subdo
       // apply, rather than writing an empty string that would render as a blank
       // tile. This argument was missing entirely until 2026-08-04, which is why
       // the picker's choice never survived a refresh.
-      body: JSON.stringify({ name, admin_email, theme_color, subdomain, site_html, country: country || 'India', ...(logo ? { logo } : {}), ...(image ? { image, container_port, health_path, env, database: !!database, ...(secret_env && Object.keys(secret_env).length ? { secret_env } : {}) } : {}) }),
+      body: JSON.stringify({ name, admin_email, theme_color, subdomain, site_html, country: country || 'India', ...(logo ? { logo } : {}), ...(image ? { image, container_port, health_path, env, database: !!database, volume_gb: volume_gb || 0, volume_path: volume_path || '/data', ...(secret_env && Object.keys(secret_env).length ? { secret_env } : {}) } : {}) }),
     });
     const data = await r.json().catch(() => ({}));
     return { ok: r.ok, status: r.status, data };

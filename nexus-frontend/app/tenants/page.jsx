@@ -208,6 +208,8 @@ export default function TenantsPage() {
   const [healthPath, setHealthPath] = useState('/');
   const [envText, setEnvText] = useState('');
   const [wantDb, setWantDb] = useState(false);
+  const [volGb, setVolGb] = useState('0');
+  const [volPath, setVolPath] = useState('/data');
   const [editing, setEditing] = useState(null);
   const [logsFor, setLogsFor] = useState(null);
   const [logData, setLogData] = useState(null);
@@ -302,7 +304,7 @@ export default function TenantsPage() {
           // unconditionally.
           status: t.status,
           image: t.image || '', port: t.container_port, health: t.health_path, env: t.env || {},
-          secretNames: t.secret_env_names || [], database: !!t.database,
+          secretNames: t.secret_env_names || [], database: !!t.database, volumeGb: t.volume_gb || 0, volumePath: t.volume_path || '/data',
         })));
       } else {
         setBackend('demo');
@@ -372,7 +374,7 @@ export default function TenantsPage() {
     const env = {};
     const secret_env = {};
     for (const line of envText.split('\n')) { let t = line.trim(); if (!t) continue; const sec = t.startsWith('secret:'); if (sec) t = t.slice(7).trim(); const i = t.indexOf('='); if (i > 0) (sec ? secret_env : env)[t.slice(0, i).trim()] = t.slice(i + 1); }
-    const apiPromise = createTenant({ name, admin_email: email, theme_color: color, logo, subdomain: shortSub, site_html: html, image: image.trim(), container_port: parseInt(appPort, 10), health_path: healthPath.trim() || '/', env, secret_env, database: wantDb });
+    const apiPromise = createTenant({ name, admin_email: email, theme_color: color, logo, subdomain: shortSub, site_html: html, image: image.trim(), container_port: parseInt(appPort, 10), health_path: healthPath.trim() || '/', env, secret_env, database: wantDb, volume_gb: parseInt(volGb, 10) || 0, volume_path: volPath.trim() || '/data' });
 
     let i = 0;
     const next = () => {
@@ -450,11 +452,16 @@ export default function TenantsPage() {
             </div>
             <div className="field"><label>Your app image (optional; leave blank for the static page above)</label><input className="mono" placeholder="traefik/whoami:v1.10" value={image} onChange={(e) => setImage(e.target.value)} /></div>
             {image.trim() && (<>
-              {editing && <div className="field"><label style={{ color: '#fbbf24' }}>Redeploying {editing.schema}. Secrets are replaced as a set: re-enter every secret you want to keep{editing.secretNames.length ? ' (currently: ' + editing.secretNames.join(', ') + ')' : ''}, or it is removed. <a href="#" onClick={(e) => { e.preventDefault(); setEditing(null); setName('Umbrella Corp'); setImage(''); setEnvText(''); setWantDb(false); }}>Cancel</a></label></div>}
+              {editing && <div className="field"><label style={{ color: '#fbbf24' }}>Redeploying {editing.schema}. Secrets are replaced as a set: re-enter every secret you want to keep{editing.secretNames.length ? ' (currently: ' + editing.secretNames.join(', ') + ')' : ''}, or it is removed. <a href="#" onClick={(e) => { e.preventDefault(); setEditing(null); setName('Umbrella Corp'); setImage(''); setEnvText(''); setWantDb(false); setVolGb('0'); setVolPath('/data'); }}>Cancel</a></label></div>}
               <div className="field"><label>App port (1024-65535)</label><input className="mono" value={appPort} onChange={(e) => setAppPort(e.target.value)} /></div>
               <div className="field"><label>Health check path</label><input className="mono" value={healthPath} onChange={(e) => setHealthPath(e.target.value)} /></div>
               <div className="field"><label>Environment variables, one NAME=value per line. Prefix a line with secret: to store it as a secret (example: secret:API_KEY=value)</label><textarea value={envText} onChange={(e) => setEnvText(e.target.value)} /></div>
               <div className="field"><label><input type="checkbox" checked={wantDb} disabled={!!editing} onChange={(e) => setWantDb(e.target.checked)} style={{ width: 'auto', marginRight: 8 }} />Give my app a Postgres database (credentials are injected as DATABASE_URL, PGHOST, PGUSER, PGPASSWORD)</label></div>
+              <div className="field"><label>Persistent storage in GB (0 = none). Kept across restarts and redeploys; runs one replica{editing ? '. Cannot be changed after creation' : ''}</label>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input className="mono" style={{ flex: 1 }} value={volGb} disabled={!!editing} onChange={(e) => setVolGb(e.target.value)} />
+                  <input className="mono" style={{ flex: 3 }} placeholder="/data" value={volPath} disabled={!!editing} onChange={(e) => setVolPath(e.target.value)} />
+                </div></div>
             </>)}
             <div className="field"><label>Subdomain</label><input className="mono" value={sub} readOnly /></div>
             <button className="deploy" disabled={running} onClick={deploy}>{running ? '▸ DEPLOYING…' : (editing ? '▸ REDEPLOY' : '▸ DEPLOY TENANT')}</button>
@@ -518,7 +525,7 @@ export default function TenantsPage() {
                 {t.id ? <button className="go" style={{ background: 'none', border: 0, cursor: 'pointer' }} onClick={() => { setLogPrev(false); setLogData(null); loadLogs(t, null, false); }}>Logs</button> : null}
                 {t.id ? <button className="go" style={{ background: 'none', border: 0, cursor: 'pointer' }} onClick={() => {
                   setEditing(t); setName(t.n); setImage(t.image); setAppPort(String(t.port || 8080)); setHealthPath(t.health || '/');
-                  setEnvText(Object.entries(t.env).map(([k, v]) => k + '=' + v).join('\n')); setWantDb(t.database); setHtml(t.html);
+                  setEnvText(Object.entries(t.env).map(([k, v]) => k + '=' + v).join('\n')); setWantDb(t.database); setVolGb(String(t.volumeGb || 0)); setVolPath(t.volumePath || '/data'); setHtml(t.html);
                   window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}>Edit</button> : null}
                 {t.id ? <button className="del" onClick={() => { setConfirm(t); setTyped(''); }}>Delete</button> : null}
