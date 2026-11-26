@@ -1,0 +1,54 @@
+# Sandbox namespace for building untrusted customer Dockerfiles.
+# Egress: public internet + DNS only. Everything private is denied.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: builder
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: builder-egress-internet-only
+  namespace: builder
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "127.0.0.0/8"]
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: builder-quota
+  namespace: builder
+spec:
+  hard:
+    pods: "4"
+    limits.cpu: "4"
+    limits.memory: 6Gi
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: builder-defaults
+  namespace: builder
+spec:
+  limits:
+    - type: Container
+      default: { cpu: 500m, memory: 256Mi }
+      defaultRequest: { cpu: 50m, memory: 64Mi }
