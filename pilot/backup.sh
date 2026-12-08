@@ -24,10 +24,17 @@ rows_want="${NEXUS_BACKUP_ROWS_OVERRIDE:-$rows_want}"
 [ "$got" = "$want" ] || { echo "FAILED: restored $got tables, live has $want"; rm -f "$f.part"; exit 1; }
 mv "$f.part" "$f"
 ls -1t "$dir"/nexus-db-*.dump | tail -n +15 | xargs -r rm -f
+# Tenant database logins (app_<name>) are cluster-level roles, so a single-database dump does not contain them.
+r="$dir/nexus-roles-$ts.sql"
+$KUBECTL exec -n nexus deploy/postgres -- sh -c 'pg_dumpall -U "$POSTGRES_USER" -h 127.0.0.1 --roles-only' > "$r.part"
+if [ -s "$r.part" ] && grep -q 'CREATE ROLE' "$r.part"; then mv "$r.part" "$r"; else echo "FAILED: roles dump empty or contains no roles"; rm -f "$r.part"; exit 1; fi
+ls -1t "$dir"/nexus-roles-*.sql | tail -n +15 | xargs -r rm -f
+find "$dir" -name '*.part' -mmin +60 -delete
 sum=$(sha256sum "$f" | cut -d' ' -f1)
 SSHK="ssh -i /root/.ssh/orca_backup -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes"
 REMOTE="${NEXUS_BACKUP_REMOTE:-orca@172.17.6.149}"
 rsync -e "$SSHK" "$f" "$REMOTE:./" || { echo "FAILED: copy to $REMOTE"; exit 1; }
 left=$(rsync -e "$SSHK" -c -n --itemize-changes "$f" "$REMOTE:./" | wc -l)
 [ "$left" = "0" ] || { echo "FAILED: remote copy differs from local ($left changes pending)"; exit 1; }
-echo "OK $f tables=$got sha256=$sum copied-to=$REMOTE"
+rsync -e "$SSHK" "$r" "$REMOTE:./" || { echo "FAILED: copy of roles file to $REMOTE"; exit 1; }
+echo "OK $f tables=$got roles=$(basename "$r") sha256=$sum copied-to=$REMOTE"
