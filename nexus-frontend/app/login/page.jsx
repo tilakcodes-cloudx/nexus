@@ -88,6 +88,10 @@ export default function LoginPage() {
         }}>
           {busy ? 'Signing in…' : 'Sign in'}
         </button>
+
+        <div style={{ textAlign: 'center', marginTop: 20, fontSize: 13, color: '#8a94a6' }}>
+          Student? <a href="/submit" style={{ color: '#22E0FF' }}>Submit your project</a> · <a href="/showcase" style={{ color: '#22E0FF' }}>See the showcase</a>
+        </div>
       </div>
     </div>
   );
