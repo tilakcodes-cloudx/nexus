@@ -26,9 +26,9 @@ done
 set -a; . "$CONF"; set +a
 NEXUS_DOMAIN="${NEXUS_DOMAIN:-}"; CLOUDFLARE_TUNNEL_TOKEN="${CLOUDFLARE_TUNNEL_TOKEN:-}"
 ADMIN_USERNAME="${ADMIN_USERNAME:-admin}"; ADMIN_PASSWORD="${ADMIN_PASSWORD:-}"
-REGISTRY_USER="${REGISTRY_USER:-}"; REGISTRY_TOKEN="${REGISTRY_TOKEN:-}"; REGISTRY_OWNER="${REGISTRY_OWNER:-$REGISTRY_USER}"
+REGISTRY_USER="${REGISTRY_USER:-}"; REGISTRY_TOKEN="${REGISTRY_TOKEN:-}"; REGISTRY_OWNER="${REGISTRY_OWNER:-${REGISTRY_USER,,}}"
 NEXUS_SUBMISSIONS="${NEXUS_SUBMISSIONS:-off}"; NEXUS_MAX_SITES="${NEXUS_MAX_SITES:-30}"; NEXUS_SITE_TTL_DAYS="${NEXUS_SITE_TTL_DAYS:-0}"
-K3S_VERSION="${K3S_VERSION:-}"
+K3S_VERSION="${K3S_VERSION:-v1.36.3+k3s1}"   # the version the pilot runs and has been tested on
 export -n ADMIN_PASSWORD REGISTRY_TOKEN CLOUDFLARE_TUNNEL_TOKEN
 
 check_config() {
@@ -67,7 +67,7 @@ check_machine() {
   if command -v k3s >/dev/null 2>&1 || [ -d /etc/rancher/k3s ] || [ -d /var/lib/rancher/k3s ]; then fail "k3s is already installed here; this installer needs a clean machine (reset it first)"; else pass "no earlier k3s install"; fi
   if command -v docker >/dev/null 2>&1; then pass "docker present"; else pass "docker will be installed"; fi
   local h code
-  for h in github.com ghcr.io registry-1.docker.io get.k3s.io dl.k8s.io registry.npmjs.org pypi.org files.pythonhosted.org pkg.cloudflare.com; do
+  for h in github.com ghcr.io registry-1.docker.io get.k3s.io dl.k8s.io registry.npmjs.org pypi.org files.pythonhosted.org pkg.cloudflare.com gcr.io quay.io; do
     code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "https://$h/" 2>/dev/null)
     if [ -n "$code" ] && [ "$code" != 000 ]; then pass "can reach $h"; else fail "cannot reach https://$h (firewall or DNS?)"; fi
   done

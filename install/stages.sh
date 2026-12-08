@@ -48,7 +48,7 @@ stage_k3s() {
 
 stage_images() {
   local TAG; TAG=$(image_tag)
-  [ "$DRY" = 1 ] || echo "$TAG" > "$STATE/tag" 2>/dev/null || { mkdir -p "$STATE"; echo "$TAG" > "$STATE/tag"; }
+  [ "$DRY" = 1 ] || { mkdir -p "$STATE"; echo "$TAG" > "$STATE/tag"; }
   echo "building images tagged $TAG (the frontend build takes several minutes)"
   x docker build -q -t "nexus-backend:$TAG" "$ROOT/backend" || return 1
   x docker build -q --build-arg "NEXT_PUBLIC_API_BASE=https://api.$NEXUS_DOMAIN" --build-arg "NEXT_PUBLIC_BASE_DOMAIN=$NEXUS_DOMAIN" -t "nexus-frontend:$TAG" "$ROOT/nexus-frontend" || return 1

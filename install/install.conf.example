@@ -14,4 +14,4 @@ REGISTRY_TOKEN=""                          # GitHub token with read:packages + w
 #NEXUS_SUBMISSIONS="off"                   # on = student-submission workflow (college mode)
 #NEXUS_MAX_SITES="30"                      # hard cap on hosted sites
 #NEXUS_SITE_TTL_DAYS="0"                   # 0 = sites never expire
-#K3S_VERSION=""                            # pin e.g. v1.31.4+k3s1; empty = current stable
+#K3S_VERSION="v1.36.3+k3s1"                # default: the version the pilot runs; change only if you must
