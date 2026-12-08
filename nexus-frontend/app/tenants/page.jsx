@@ -210,6 +210,7 @@ export default function TenantsPage() {
   const [wantDb, setWantDb] = useState(false);
   const [volGb, setVolGb] = useState('0');
   const [volPath, setVolPath] = useState('/data');
+  const [svcs, setSvcs] = useState([]);
   const [editing, setEditing] = useState(null);
   const [logsFor, setLogsFor] = useState(null);
   const [logData, setLogData] = useState(null);
@@ -304,7 +305,7 @@ export default function TenantsPage() {
           // unconditionally.
           status: t.status,
           image: t.image || '', port: t.container_port, health: t.health_path, env: t.env || {},
-          secretNames: t.secret_env_names || [], database: !!t.database, volumeGb: t.volume_gb || 0, volumePath: t.volume_path || '/data',
+          secretNames: t.secret_env_names || [], database: !!t.database, volumeGb: t.volume_gb || 0, volumePath: t.volume_path || '/data', services: t.services || [],
         })));
       } else {
         setBackend('demo');
@@ -346,6 +347,15 @@ export default function TenantsPage() {
   const setStep = (i, cls) => { const el = document.getElementById('st' + i); if (el) el.className = 'step' + (cls ? ' ' + cls : ''); const ic = el?.querySelector('.ic'); if (ic) ic.innerHTML = cls === 'run' ? '<span class="spinner"></span>' : cls === 'done' ? '✓' : (i + 1); };
   const logLine = (raw) => { const c = consoleRef.current; if (!c) return; if (c.firstChild?.classList?.contains('placeholder')) c.innerHTML = ''; const d = document.createElement('div'); d.className = 'l'; d.innerHTML = raw; c.appendChild(d); c.scrollTop = c.scrollHeight; };
 
+  const LBL = { fontSize: 10, opacity: 0.7, letterSpacing: 1, marginBottom: 2 };
+  const buildServices = () => svcs.filter((s) => s.name.trim()).map((s) => {
+    const env = {};
+    s.env.split('\n').forEach((l) => { const m = l.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$/); if (m) env[m[1]] = m[2]; });
+    const o = { name: s.name.trim().toLowerCase(), image: s.image.trim() || image.trim(), port: parseInt(s.port, 10) || 8080, env };
+    const r = parseInt(s.replicas, 10); if (r > 0) o.replicas = r;
+    const g = parseInt(s.volGb, 10) || 0; if (g > 0) { o.volume_gb = g; o.volume_path = s.volPath.trim() || '/data'; }
+    return o;
+  });
   const buildFromGit = async () => {
     if (buildBusy) return;
     const schema = sub.split('.')[0];
@@ -374,7 +384,7 @@ export default function TenantsPage() {
     const env = {};
     const secret_env = {};
     for (const line of envText.split('\n')) { let t = line.trim(); if (!t) continue; const sec = t.startsWith('secret:'); if (sec) t = t.slice(7).trim(); const i = t.indexOf('='); if (i > 0) (sec ? secret_env : env)[t.slice(0, i).trim()] = t.slice(i + 1); }
-    const apiPromise = createTenant({ name, admin_email: email, theme_color: color, logo, subdomain: shortSub, site_html: html, image: image.trim(), container_port: parseInt(appPort, 10), health_path: healthPath.trim() || '/', env, secret_env, database: wantDb, volume_gb: parseInt(volGb, 10) || 0, volume_path: volPath.trim() || '/data' });
+    const apiPromise = createTenant({ name, admin_email: email, theme_color: color, logo, subdomain: shortSub, site_html: html, image: image.trim(), container_port: parseInt(appPort, 10), health_path: healthPath.trim() || '/', env, secret_env, database: wantDb, volume_gb: parseInt(volGb, 10) || 0, volume_path: volPath.trim() || '/data', services: buildServices() });
 
     let i = 0;
     const next = () => {
@@ -452,7 +462,7 @@ export default function TenantsPage() {
             </div>
             <div className="field"><label>Your app image (optional; leave blank for the static page above)</label><input className="mono" placeholder="traefik/whoami:v1.10" value={image} onChange={(e) => setImage(e.target.value)} /></div>
             {image.trim() && (<>
-              {editing && <div className="field"><label style={{ color: '#fbbf24' }}>Redeploying {editing.schema}. Secrets are replaced as a set: re-enter every secret you want to keep{editing.secretNames.length ? ' (currently: ' + editing.secretNames.join(', ') + ')' : ''}, or it is removed. <a href="#" onClick={(e) => { e.preventDefault(); setEditing(null); setName('Umbrella Corp'); setImage(''); setEnvText(''); setWantDb(false); setVolGb('0'); setVolPath('/data'); }}>Cancel</a></label></div>}
+              {editing && <div className="field"><label style={{ color: '#fbbf24' }}>Redeploying {editing.schema}. Secrets are replaced as a set: re-enter every secret you want to keep{editing.secretNames.length ? ' (currently: ' + editing.secretNames.join(', ') + ')' : ''}, or it is removed. <a href="#" onClick={(e) => { e.preventDefault(); setEditing(null); setName('Umbrella Corp'); setImage(''); setEnvText(''); setWantDb(false); setVolGb('0'); setVolPath('/data'); setSvcs([]); }}>Cancel</a></label></div>}
               <div className="field"><label>App port (1024-65535)</label><input className="mono" value={appPort} onChange={(e) => setAppPort(e.target.value)} /></div>
               <div className="field"><label>Health check path</label><input className="mono" value={healthPath} onChange={(e) => setHealthPath(e.target.value)} /></div>
               <div className="field"><label>Environment variables, one NAME=value per line. Prefix a line with secret: to store it as a secret (example: secret:API_KEY=value)</label><textarea value={envText} onChange={(e) => setEnvText(e.target.value)} /></div>
@@ -462,6 +472,24 @@ export default function TenantsPage() {
                   <input className="mono" style={{ flex: 1 }} value={volGb} disabled={!!editing} onChange={(e) => setVolGb(e.target.value)} />
                   <input className="mono" style={{ flex: 3 }} placeholder="/data" value={volPath} disabled={!!editing} onChange={(e) => setVolPath(e.target.value)} />
                 </div></div>
+              <div className="field"><label>Extra services in this tenant (optional, up to 6). Each runs in its own pod and your app reaches it by name, for example http://api:9000. Leave the image empty to reuse the main image{editing ? '. Saved volumes cannot be changed: remove the service and add it again' : ''}</label>
+                {svcs.map((s, i) => { const up = (k, v) => setSvcs(svcs.map((x, j) => (j === i ? { ...x, [k]: v } : x))); return (
+                  <div key={i} style={{ border: '1px solid rgba(255,255,255,.14)', borderRadius: 6, padding: 8, marginBottom: 8 }}>
+                    <div style={{ display: 'flex', gap: 8, marginBottom: 6 }}>
+                      <div style={{ flex: 2 }}><div style={LBL}>Name</div><input className="mono" style={{ width: '100%' }} placeholder="api" value={s.name} onChange={(e) => up('name', e.target.value)} /></div>
+                      <div style={{ flex: 1 }}><div style={LBL}>Port</div><input className="mono" style={{ width: '100%' }} placeholder="8080" value={s.port} onChange={(e) => up('port', e.target.value)} /></div>
+                      <div style={{ flex: 1 }}><div style={LBL}>Replicas</div><input className="mono" style={{ width: '100%' }} placeholder="1" value={s.replicas} onChange={(e) => up('replicas', e.target.value)} /></div>
+                      <button type="button" style={{ alignSelf: 'flex-end' }} onClick={() => setSvcs(svcs.filter((_, j) => j !== i))}>✕</button>
+                    </div>
+                    <div style={LBL}>Image (empty = main image)</div><input className="mono" style={{ width: '100%', marginBottom: 6 }} placeholder="same as main" value={s.image} onChange={(e) => up('image', e.target.value)} />
+                    <div style={LBL}>Environment (NAME=value per line)</div><textarea style={{ width: '100%', marginBottom: 6 }} placeholder="PORT=9000" value={s.env} onChange={(e) => up('env', e.target.value)} />
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <div style={{ flex: 1 }}><div style={LBL}>Volume GB (0 = none)</div><input className="mono" style={{ width: '100%' }} value={s.volGb} disabled={!!s.saved} onChange={(e) => up('volGb', e.target.value)} /></div>
+                      <div style={{ flex: 3 }}><div style={LBL}>Mount path</div><input className="mono" style={{ width: '100%' }} placeholder="/data" value={s.volPath} disabled={!!s.saved} onChange={(e) => up('volPath', e.target.value)} /></div>
+                    </div>
+                  </div>); })}
+                <button type="button" disabled={svcs.length >= 6} onClick={() => setSvcs([...svcs, { name: '', image: '', port: '8080', replicas: '1', env: '', volGb: '0', volPath: '/data', saved: false }])}>+ Add service</button>
+              </div>
             </>)}
             <div className="field"><label>Subdomain</label><input className="mono" value={sub} readOnly /></div>
             <button className="deploy" disabled={running} onClick={deploy}>{running ? '▸ DEPLOYING…' : (editing ? '▸ REDEPLOY' : '▸ DEPLOY TENANT')}</button>
@@ -526,6 +554,7 @@ export default function TenantsPage() {
                 {t.id ? <button className="go" style={{ background: 'none', border: 0, cursor: 'pointer' }} onClick={() => {
                   setEditing(t); setName(t.n); setImage(t.image); setAppPort(String(t.port || 8080)); setHealthPath(t.health || '/');
                   setEnvText(Object.entries(t.env).map(([k, v]) => k + '=' + v).join('\n')); setWantDb(t.database); setVolGb(String(t.volumeGb || 0)); setVolPath(t.volumePath || '/data'); setHtml(t.html);
+                  setSvcs((t.services || []).map((x) => ({ name: x.name || '', image: x.image || '', port: String(x.port || 8080), replicas: String(x.replicas || 1), env: Object.entries(x.env || {}).map(([k, v]) => k + '=' + v).join('\n'), volGb: String(x.volume_gb || 0), volPath: x.volume_path || '/data', saved: true })));
                   window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}>Edit</button> : null}
                 {t.id ? <button className="del" onClick={() => { setConfirm(t); setTyped(''); }}>Delete</button> : null}
