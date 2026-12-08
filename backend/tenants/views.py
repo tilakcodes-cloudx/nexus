@@ -177,6 +177,10 @@ def build_start(request):
         return Response({'detail': 'admin only'}, status=403)
     from . import builds
     from kubernetes.client.rest import ApiException
+    from .capacity import site_cap_problem
+    _cap = site_cap_problem(request.data.get('subdomain'))
+    if _cap:
+        return Response({'detail': _cap}, status=400)
     try:
         out = builds.start_build(request.data.get('git_url'), request.data.get('ref'),
                                  request.data.get('subdomain'))

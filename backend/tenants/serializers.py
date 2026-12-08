@@ -367,6 +367,11 @@ class TenantSerializer(serializers.ModelSerializer):
                 % (schema_name, ', '.join(sorted(RESERVED_SUBDOMAINS))))})
 
         existing = Tenant.objects.filter(schema_name=schema_name).first()
+        if existing is None:
+            from .capacity import site_cap_problem
+            _cap = site_cap_problem(schema_name)
+            if _cap:
+                raise serializers.ValidationError({'subdomain': _cap})
         secret_env = validated_data.pop('secret_env', None)
         services_final = None
         _raw_services = validated_data.pop('services', None)

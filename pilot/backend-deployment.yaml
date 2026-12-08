@@ -21,7 +21,7 @@ spec:
     spec:
       containers:
         - name: backend
-          image: ghcr.io/tilakcodes-cloudx/nexus-backend@sha256:af6eb370c069872e0cb6811c68fb19c7962299a8bd5e2651f68f2eb10964f0c6
+          image: ghcr.io/tilakcodes-cloudx/nexus-backend@sha256:a9a4a555e57c70c3f049706df482a06c77889d1a7a24a7cf6a51bec8b8fe1047
           imagePullPolicy: Always
           ports:
             - containerPort: 8000
@@ -49,6 +49,8 @@ spec:
               value: ssmrvnexus.in
             - name: NEXUS_SUBMISSIONS
               value: "on"
+            - name: NEXUS_MAX_SITES
+              value: "15"
             - name: NEXUS_PROM_URL
               value: http://prometheus.monitoring.svc:9090
             - name: GHCR_PULL_DOCKERCONFIG
