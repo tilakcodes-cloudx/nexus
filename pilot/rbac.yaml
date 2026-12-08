@@ -92,3 +92,9 @@ rules:
   - apiGroups: [""]
     resources: ["services"]
     verbs: ["get", "delete"]
+  # Raw port exposure: replace/delete ONLY the additive policy named tcp-expose,
+  # never the tenant's deny-cross-tenant policy.
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    resourceNames: ["tcp-expose"]
+    verbs: ["update", "delete"]

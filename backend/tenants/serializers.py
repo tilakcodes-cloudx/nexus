@@ -94,6 +94,56 @@ class TenantSerializer(serializers.ModelSerializer):
 
     _SVC_RESERVED = frozenset({'app', 'hpa', 'ingress', 'site', 'db', 'env', 'data', 'svc', 'kubernetes', 'default'})
 
+    def _prepare_expose(self, raw, name, schema_name):
+        """Raw TCP/UDP ports for one extra service. Admin only, from an allowed range, unique across tenants."""
+        import os
+
+        def bad(m):
+            raise serializers.ValidationError({'services': 'service %s: %s' % (name, m)})
+        if not raw:
+            return []
+        if not isinstance(raw, list) or len(raw) > 4:
+            bad('expose must be a list of at most 4 ports')
+        req = self.context.get('request')
+        u = getattr(req, 'user', None)
+        if u is not None and not (getattr(u, 'is_superuser', False) or getattr(u, 'is_staff', False)):
+            bad('only platform administrators can expose raw ports')
+        spec = os.environ.get('NEXUS_TCP_PORTS', '31000-31999')
+        allowed = []
+        for part in spec.split(','):
+            part = part.strip()
+            if part:
+                lo, _, hi = part.partition('-')
+                allowed.append((int(lo), int(hi or lo)))
+        taken = {}
+        for t in self.Meta.model.objects.exclude(schema_name=schema_name):
+            for sv in (t.services or []):
+                for x in (sv.get('expose') or []):
+                    taken[(x.get('public_port'), x.get('protocol'))] = t.schema_name
+        out, seen = [], set()
+        for e in raw:
+            if not isinstance(e, dict):
+                bad('each exposed port must be an object')
+            try:
+                port = int(e.get('port'))
+                pub = int(e.get('public_port') or e.get('port'))
+            except (TypeError, ValueError):
+                bad('port and public_port must be numbers')
+            proto = str(e.get('protocol') or 'TCP').upper()
+            if proto not in ('TCP', 'UDP'):
+                bad('protocol must be TCP or UDP')
+            if not 1 <= port <= 65535:
+                bad('port must be 1 to 65535')
+            if not any(lo <= pub <= hi for lo, hi in allowed):
+                bad('public port %d is not in the allowed set (%s); an administrator changes it with NEXUS_TCP_PORTS' % (pub, spec))
+            if (pub, proto) in seen:
+                bad('public port %d/%s is listed twice' % (pub, proto))
+            if (pub, proto) in taken:
+                bad('public port %d/%s is already used by tenant %s' % (pub, proto, taken[(pub, proto)]))
+            seen.add((pub, proto))
+            out.append({'port': port, 'public_port': pub, 'protocol': proto})
+        return out
+
     def _prepare_services(self, raw, schema_name, existing):
         import re as _re
 
@@ -121,8 +171,8 @@ class TenantSerializer(serializers.ModelSerializer):
                 bad('service #%d must be an object' % n)
             name = str(s.get('name') or '').strip().lower()
             if (not _re.match(r'^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$', name) or name in self._SVC_RESERVED
-                    or name.endswith('-app') or name == schema_name + '-svc'):
-                bad('service name %r must be up to 30 lowercase letters, digits or dashes, start with a letter, not end in -app, and not be one of: %s' % (name, ', '.join(sorted(self._SVC_RESERVED))))
+                    or name.endswith('-app') or name.endswith('-pub') or name == schema_name + '-svc'):
+                bad('service name %r must be up to 30 lowercase letters, digits or dashes, start with a letter, not end in -app or -pub, and not be one of: %s' % (name, ', '.join(sorted(self._SVC_RESERVED))))
             if name in seen:
                 bad('duplicate service name %r' % name)
             seen.add(name)
@@ -156,6 +206,7 @@ class TenantSerializer(serializers.ModelSerializer):
             vp = check(self.validate_volume_path, s.get('volume_path') or '/data', 'volume_path') if gb else '/data'
             if gb:
                 rep = 1
+            expose = self._prepare_expose(s.get('expose'), name, schema_name)
             prev = old.get(name)
             if prev and (prev.get('volume_gb') or 0) and ((prev.get('volume_gb') or 0), prev.get('volume_path') or '/data') != (gb, vp):
                 bad('service %s: volume settings are create-only (it has %s GB at %s). Remove the service and add it again to change them.' % (name, prev.get('volume_gb'), prev.get('volume_path')))
@@ -174,7 +225,7 @@ class TenantSerializer(serializers.ModelSerializer):
                 resolved, summ = v['resolved'], v['summary'][:200]
             out.append({'name': name, 'image': image, 'image_resolved': resolved, 'scan_summary': summ,
                         'port': port, 'health_path': hp, 'env': env, 'replicas': rep,
-                        'volume_gb': gb, 'volume_path': vp})
+                        'volume_gb': gb, 'volume_path': vp, 'expose': expose})
         if total_rep > 8:
             bad('extra services may use at most 8 replicas in total')
         if total_gb > 40:

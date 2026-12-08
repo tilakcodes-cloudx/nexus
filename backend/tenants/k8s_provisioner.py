@@ -825,6 +825,7 @@ def _apply_extra_services(schema_name, services, database, secret_names):
             raise
         print(f"[nexus] {schema_name}: could not check for removed services ({e.status}); skipping", flush=True)
     if not services:
+        _apply_exposure(schema_name, [])
         return
     if not _volume_ctx()[0]:
         mx = max(TENANT_MIN_REPLICAS, TENANT_MAX_REPLICAS - sum(int(s.get("replicas") or 1) for s in services))
@@ -880,6 +881,71 @@ def _apply_extra_services(schema_name, services, database, secret_names):
             if not same:
                 core_v1.delete_namespaced_service(name, ns)
                 core_v1.create_namespaced_service(namespace=ns, body=svc)
+    _apply_exposure(schema_name, services)
+
+
+EXPOSE_LABEL = "nexus-expose-service"
+EXPOSE_POLICY = "tcp-expose"
+
+
+def _apply_exposure(schema_name, services):
+    """Raw TCP/UDP ports. k3s servicelb opens each public port on every node for a LoadBalancer Service
+    named `<name>-pub`; an additive NetworkPolicy `tcp-expose` admits ONLY the servicelb pods of this
+    tenant's public Services, on exactly the exposed ports. deny-cross-tenant is never touched."""
+    core_v1, _apps, _hpa, net_v1, _custom = get_k8s_clients()
+    ns = f"tenant-{schema_name}"
+    want = {s["name"]: (s.get("expose") or []) for s in (services or []) if s.get("expose")}
+    for sv in core_v1.list_namespaced_service(ns, label_selector=EXPOSE_LABEL).items:
+        if (sv.metadata.labels or {}).get(EXPOSE_LABEL) not in want:
+            core_v1.delete_namespaced_service(sv.metadata.name, ns)
+    if not want:
+        try:
+            net_v1.delete_namespaced_network_policy(EXPOSE_POLICY, ns)
+        except ApiException as e:
+            if e.status != 404:
+                raise
+        return
+    for name, ex in want.items():
+        pub = f"{name}-pub"
+        ports = [client.V1ServicePort(name=f"p{x['public_port']}-{x['protocol'].lower()}", port=x["public_port"],
+                                      target_port=x["port"], protocol=x["protocol"]) for x in ex]
+        svc = client.V1Service(
+            metadata=client.V1ObjectMeta(name=pub, namespace=ns, labels={EXPOSE_LABEL: name}),
+            spec=client.V1ServiceSpec(type="LoadBalancer", selector={"app": f"{schema_name}-{name}"}, ports=ports))
+        try:
+            core_v1.create_namespaced_service(namespace=ns, body=svc)
+        except ApiException as e:
+            if e.status != 409:
+                raise
+            live = core_v1.read_namespaced_service(pub, ns)
+            have = {(p.port, p.target_port, p.protocol) for p in (live.spec.ports or [])}
+            need = {(x["public_port"], x["port"], x["protocol"]) for x in ex}
+            if have != need or live.spec.selector != {"app": f"{schema_name}-{name}"}:
+                core_v1.delete_namespaced_service(pub, ns)
+                core_v1.create_namespaced_service(namespace=ns, body=svc)
+    pol = client.V1NetworkPolicy(
+        metadata=client.V1ObjectMeta(name=EXPOSE_POLICY, namespace=ns, labels=build_tenant_isolation_labels(schema_name)),
+        spec=client.V1NetworkPolicySpec(
+            pod_selector=client.V1LabelSelector(match_expressions=[client.V1LabelSelectorRequirement(
+                key="app", operator="In", values=[f"{schema_name}-{n}" for n in want])]),
+            policy_types=["Ingress"],
+            ingress=[client.V1NetworkPolicyIngressRule(
+                # ONE peer carries both selectors (ANDed): only servicelb pods, only in kube-system,
+                # only for this tenant's own public Services.
+                _from=[client.V1NetworkPolicyPeer(
+                    namespace_selector=client.V1LabelSelector(match_labels={"kubernetes.io/metadata.name": "kube-system"}),
+                    pod_selector=client.V1LabelSelector(
+                        match_labels={"svccontroller.k3s.cattle.io/svcnamespace": ns},
+                        match_expressions=[client.V1LabelSelectorRequirement(
+                            key="svccontroller.k3s.cattle.io/svcname", operator="In", values=[f"{n}-pub" for n in want])]))],
+                ports=[client.V1NetworkPolicyPort(port=p, protocol=pr)
+                       for p, pr in sorted({(x["port"], x["protocol"]) for ex in want.values() for x in ex})])]))
+    try:
+        net_v1.create_namespaced_network_policy(namespace=ns, body=pol)
+    except ApiException as e:
+        if e.status != 409:
+            raise
+        net_v1.replace_namespaced_network_policy(EXPOSE_POLICY, ns, pol)
 
 
 def provision_tenant_namespace(schema_name: str, site_html: str = "", image: str = None, port: int = None, health_path: str = '/', env: dict = None, database: bool = False, secret_env: dict = None, secret_names: list = None, volume_gb: int = 0, volume_path: str = '/data', services: list = None):
