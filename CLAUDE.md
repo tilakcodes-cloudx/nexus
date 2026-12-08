@@ -2765,3 +2765,6 @@ Until then, every apply is run by a human from the node. That is the honest deli
       curl -m 6 http://<ssmrv-svc-ip>/                                    -> HTTP 000 (denied)
 - Terraform state reconciled: removed 6 phantom `stark` resources; state now matches cluster
   (only ssmrv's 6 resources Terraform-managed). Backups: nexus.tfstate.bak-*, terraform.tfvars.bak.
+
+## Capabilities and limits
+What works and the honest limits: docs/CAPABILITIES.md. Day-to-day operation, settings, backups and restore: docs/ADMIN-GUIDE.md.
