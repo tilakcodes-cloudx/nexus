@@ -335,10 +335,26 @@ def _diff_paths(a, b, pre=''):
     return out
 
 
-diff = _diff_paths(emit_default, emit_custom)
-check("custom vs default differ in EXACTLY one leaf", len(diff), 1)
+# ONE deliberate exception to "only the image differs": the placeholder "site" page (ConfigMap volume + mount
+# at nginx's docroot) belongs to the platform-default image only. A tenant that supplies its own image must not
+# have it mounted over its own files. No security field is involved; everything ELSE must still be identical.
+import copy
+_exp = copy.deepcopy(emit_default)
+_xpod = _exp['spec']['template']['spec']
+_xpod['volumes'] = [v for v in _xpod['volumes'] if v['name'] != 'site']
+_xpod['containers'][0]['volumeMounts'] = [m for m in _xpod['containers'][0]['volumeMounts'] if m['name'] != 'site']
+diff = _diff_paths(_exp, emit_custom)
+check("custom vs default differ in EXACTLY one leaf (placeholder aside)", len(diff), 1)
 check("...and that leaf is the image",
       diff, ['.spec.template.spec.containers[0].image'])
+_dpod = emit_default['spec']['template']['spec']
+_cpod = emit_custom['spec']['template']['spec']
+check("default image still mounts the placeholder page", 'site' in [v['name'] for v in _dpod['volumes']], True)
+check("custom image does NOT get the placeholder volume", 'site' in [v['name'] for v in _cpod['volumes']], False)
+check("custom image does NOT mount over nginx's docroot",
+      '/usr/share/nginx/html' in [m['mountPath'] for m in _cpod['containers'][0]['volumeMounts']], False)
+check("custom image keeps its writable tmp and nginx-cache",
+      sorted(v['name'] for v in _cpod['volumes']), ['nginx-cache', 'tmp'])
 
 # Spelled out individually as well, because the diff above is only as good as
 # _diff_paths, and these are the fields whose loss would matter most.

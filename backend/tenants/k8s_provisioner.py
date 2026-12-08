@@ -302,7 +302,9 @@ def _build_tenant_deployment_base(schema_name: str, html_hash: str, image: str =
     those terms will CrashLoopBackOff, loudly, which is the correct outcome —
     the alternative is per-tenant relaxation of the security context, which
     would make the platform's isolation story depend on what a tenant uploaded.
-    Nothing in this function branches on `image` except the image field itself;
+    Nothing in this function branches on `image` except the image field itself and ONE deliberate
+    exception: the placeholder "site" volume and its mount are omitted when a custom image is supplied
+    (they would hide the tenant's own files; no security field is involved);
     test-provisioner-spec.py asserts that mechanically.
 
     WHAT CHANGING THE IMAGE DOES COST, stated rather than hidden: TENANT_IMAGE is
@@ -374,10 +376,12 @@ def _build_tenant_deployment_base(schema_name: str, html_hash: str, image: str =
                         seccomp_profile=client.V1SeccompProfile(type="RuntimeDefault"),
                     ),
                     volumes=[
-                        client.V1Volume(
+                        # The "site" placeholder page exists for the platform-default image only. A tenant that supplies
+                        # its own image serves its own files, and this read-only mount would hide them at nginx's docroot.
+                        *([] if image else [client.V1Volume(
                             name="site",
                             config_map=client.V1ConfigMapVolumeSource(name=f"{schema_name}-site"),
-                        ),
+                        )]),
                         # Writable scratch for a container whose root filesystem
                         # is sealed. Memory-backed and per-pod, so nothing
                         # survives a restart — the point being that no state
@@ -414,9 +418,9 @@ def _build_tenant_deployment_base(schema_name: str, html_hash: str, image: str =
                                 # Read-only: a mounted ConfigMap cannot accept
                                 # writes, and nginx has no reason to write into
                                 # its own docroot.
-                                client.V1VolumeMount(
+                                *([] if image else [client.V1VolumeMount(
                                     name="site", mount_path="/usr/share/nginx/html", read_only=True,
-                                ),
+                                )]),
                                 client.V1VolumeMount(name="tmp", mount_path="/tmp"),
                                 client.V1VolumeMount(name="nginx-cache", mount_path="/var/cache/nginx"),
                             ],

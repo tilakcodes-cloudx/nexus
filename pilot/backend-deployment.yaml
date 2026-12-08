@@ -21,7 +21,7 @@ spec:
     spec:
       containers:
         - name: backend
-          image: ghcr.io/tilakcodes-cloudx/nexus-backend@sha256:50f12670c384c2e7a6aa402aed3f325fdef9d6fadc1b812d861c1bf690fdab4f
+          image: ghcr.io/tilakcodes-cloudx/nexus-backend@sha256:f2fdf16a9391af1bc2c4efee8c44ad1b7c6ed6c05c14b8db88fb7c5ee518daa6
           imagePullPolicy: Always
           ports:
             - containerPort: 8000
