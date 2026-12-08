@@ -301,3 +301,4 @@ export const getShowcase = () => pubJson(`${API_BASE}/api/submissions/showcase/`
 export const renewSubmission = (id) => adminJson(`${API_BASE}/api/submissions/${id}/renew/`, { method: 'POST', body: '{}' });
 export const reportSite = (body) => pubJson(`${API_BASE}/api/submissions/report/`, { method: 'POST', body: JSON.stringify(body) });
 export const resolveReport = (id, action) => adminJson(`${API_BASE}/api/submissions/reports/${id}/resolve/`, { method: 'POST', body: JSON.stringify({ action }) });
+export const getAuditLog = () => adminJson(`${API_BASE}/api/audit/`);

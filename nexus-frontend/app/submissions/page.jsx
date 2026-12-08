@@ -175,7 +175,7 @@ export default function SubmissionsPage() {
         <div className="eyebrow"><b>09 /</b>COLLEGE PROJECT SUBMISSIONS</div>
         <h1 className="title">Review queue.</h1>
         <div className="sub">Students propose projects; nothing is hosted until you approve it and host it.</div>
-        <div className="tabs">{TABS.map(([k, l]) => <button key={k} className={filter === k ? 'on' : ''} onClick={() => setFilter(k)}>{l}</button>)}</div>
+        <div className="tabs">{TABS.map(([k, l]) => <button key={k} className={filter === k ? 'on' : ''} onClick={() => setFilter(k)}>{l}</button>)}<button onClick={() => { window.location.href = '/submissions/audit'; }}>AUDIT LOG</button></div>
         {msg ? <div className="msg">{msg}</div> : null}
 
         {state === 'loading' && <div className="empty">Loading...</div>}
