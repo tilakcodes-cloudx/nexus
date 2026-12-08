@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
 # NEXUS single-server installer.   Stage 1: --check (validate config and machine, change nothing).
 set -uo pipefail
-FAILS=0; WARNS=0
+FAILS=0; WARNS=0; DRY=0
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 pass() { echo "  PASS  $*"; }
 warn() { echo "  WARN  $*"; WARNS=$((WARNS+1)); }
 fail() { echo "  FAIL  $*"; FAILS=$((FAILS+1)); }
 usage() { cat <<'EOF'
 usage: install.sh --check --config FILE        validate the config AND this machine; changes nothing
        install.sh --check-config --config FILE validate the config file only
+       install.sh --install --config FILE      install NEXUS on this clean machine (add --dry-run to only print the plan)
 EOF
 }
 MODE=""; CONF=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --check) MODE=check ;; --check-config) MODE=config ;;
+    --check) MODE=check ;; --check-config) MODE=config ;; --install) MODE=install ;; --dry-run) DRY=1 ;;
     --config) CONF="${2:-}"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1"; usage; exit 2 ;;
@@ -26,7 +28,8 @@ NEXUS_DOMAIN="${NEXUS_DOMAIN:-}"; CLOUDFLARE_TUNNEL_TOKEN="${CLOUDFLARE_TUNNEL_T
 ADMIN_USERNAME="${ADMIN_USERNAME:-admin}"; ADMIN_PASSWORD="${ADMIN_PASSWORD:-}"
 REGISTRY_USER="${REGISTRY_USER:-}"; REGISTRY_TOKEN="${REGISTRY_TOKEN:-}"; REGISTRY_OWNER="${REGISTRY_OWNER:-$REGISTRY_USER}"
 NEXUS_SUBMISSIONS="${NEXUS_SUBMISSIONS:-off}"; NEXUS_MAX_SITES="${NEXUS_MAX_SITES:-30}"; NEXUS_SITE_TTL_DAYS="${NEXUS_SITE_TTL_DAYS:-0}"
-REPO_URL="${REPO_URL:-https://github.com/tilakcodes-cloudx/nexus.git}"; REPO_REF="${REPO_REF:-main}"
+K3S_VERSION="${K3S_VERSION:-}"
+export -n ADMIN_PASSWORD REGISTRY_TOKEN CLOUDFLARE_TUNNEL_TOKEN
 
 check_config() {
   echo "== Configuration ($CONF)"
@@ -42,7 +45,7 @@ check_config() {
   case "$NEXUS_SUBMISSIONS" in on|off) pass "NEXUS_SUBMISSIONS=$NEXUS_SUBMISSIONS" ;; *) fail "NEXUS_SUBMISSIONS must be on or off" ;; esac
   if [[ "$NEXUS_MAX_SITES" =~ ^[0-9]+$ ]] && [ "$NEXUS_MAX_SITES" -ge 1 ] && [ "$NEXUS_MAX_SITES" -le 500 ]; then pass "site cap: $NEXUS_MAX_SITES"; else fail "NEXUS_MAX_SITES must be a number from 1 to 500"; fi
   if [[ "$NEXUS_SITE_TTL_DAYS" =~ ^[0-9]+$ ]] && [ "$NEXUS_SITE_TTL_DAYS" -le 3650 ]; then pass "site lifetime: $NEXUS_SITE_TTL_DAYS days (0 = never)"; else fail "NEXUS_SITE_TTL_DAYS must be a number from 0 to 3650"; fi
-  if [[ "$REPO_URL" =~ ^https:// ]]; then pass "repo: $REPO_URL ($REPO_REF)"; else fail "REPO_URL must start with https://"; fi
+  if [ -z "$K3S_VERSION" ] || [[ "$K3S_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+\+k3s[0-9]+$ ]]; then pass "k3s version: ${K3S_VERSION:-current stable}"; else fail "K3S_VERSION must look like v1.31.4+k3s1, or be empty"; fi
 }
 
 check_machine() {
@@ -64,7 +67,7 @@ check_machine() {
   if command -v k3s >/dev/null 2>&1 || [ -d /etc/rancher/k3s ] || [ -d /var/lib/rancher/k3s ]; then fail "k3s is already installed here; this installer needs a clean machine (reset it first)"; else pass "no earlier k3s install"; fi
   if command -v docker >/dev/null 2>&1; then pass "docker present"; else pass "docker will be installed"; fi
   local h code
-  for h in github.com ghcr.io registry-1.docker.io get.k3s.io dl.k8s.io; do
+  for h in github.com ghcr.io registry-1.docker.io get.k3s.io dl.k8s.io registry.npmjs.org pypi.org files.pythonhosted.org pkg.cloudflare.com; do
     code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "https://$h/" 2>/dev/null)
     if [ -n "$code" ] && [ "$code" != 000 ]; then pass "can reach $h"; else fail "cannot reach https://$h (firewall or DNS?)"; fi
   done
@@ -73,8 +76,15 @@ check_machine() {
 }
 
 check_config
-[ "$MODE" = check ] && check_machine
+if [ "$MODE" = check ] || { [ "$MODE" = install ] && [ "$DRY" != 1 ]; }; then check_machine; fi
 echo
 echo "RESULT: $FAILS failed, $WARNS warnings"
 if [ "$FAILS" -gt 0 ]; then echo "Fix the FAIL lines above, then run the check again. Nothing was changed."; exit 1; fi
-echo "All checks passed. (Install stages are added next; this run changed nothing.)"
+if [ "$MODE" = install ]; then
+  . "$HERE/stages.sh"
+  if [ "$DRY" = 1 ]; then run_install; exit $?; fi
+  mkdir -p "$(dirname "$LOG")"
+  run_install 2>&1 | tee -a "$LOG"
+  exit "${PIPESTATUS[0]}"
+fi
+echo "All checks passed. Nothing was changed (add --install to install, --install --dry-run to see the plan)."
