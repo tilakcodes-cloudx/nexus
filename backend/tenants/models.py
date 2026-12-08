@@ -104,3 +104,33 @@ class Domain(DomainMixin):
     This is what the routing middleware checks on every request.
     """
     pass
+
+
+class Submission(models.Model):
+    """A student's project proposal. Students have no hosting rights; the admin reviews and hosts."""
+    id = models.BigAutoField(primary_key=True)
+    token = models.CharField(max_length=64, unique=True)
+    title = models.CharField(max_length=120)
+    description = models.TextField()
+    student_name = models.CharField(max_length=100)
+    email = models.EmailField()
+    roll_no = models.CharField(max_length=30)
+    department = models.CharField(max_length=80)
+    guide = models.CharField(max_length=100, blank=True, default="")
+    git_url = models.CharField(max_length=300)
+    git_ref = models.CharField(max_length=100, blank=True, default="")
+    stack = models.CharField(max_length=40, blank=True, default="")
+    requested_subdomain = models.CharField(max_length=40, blank=True, default="")
+    status = models.CharField(max_length=20, default="submitted")
+    review_note = models.TextField(blank=True, default="")
+    reviewed_by = models.CharField(max_length=150, blank=True, default="")
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    dockerfile_found = models.BooleanField(null=True, blank=True)
+    expose_port = models.PositiveIntegerField(null=True, blank=True)
+    check_note = models.CharField(max_length=300, blank=True, default="")
+    tenant_schema = models.CharField(max_length=63, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
