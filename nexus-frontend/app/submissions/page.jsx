@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import Nav from '@/components/Nav';
 import LightningRing from '@/components/LightningRing';
-import { listSubmissions, reviewSubmission, linkSubmission, listTenants, startBuild, getBuild, createTenant } from '@/lib/api';
+import { listSubmissions, reviewSubmission, linkSubmission, listTenants, startBuild, getBuild, createTenant, deleteTenant } from '@/lib/api';
 import { getUser } from '@/lib/auth';
 import { useRequireSuperAdmin } from '@/lib/guards';
 
@@ -63,6 +63,7 @@ export default function SubmissionsPage() {
   const [msg, setMsg] = useState('');
   const [ports, setPorts] = useState({});
   const [hs, setHs] = useState({});
+  const [confirmDown, setConfirmDown] = useState(null);
 
   const load = async (f = filter) => {
     const r = await listSubmissions(f === 'all' ? '' : f);
@@ -86,6 +87,24 @@ export default function SubmissionsPage() {
     const r = await linkSubmission(s.id, name);
     setBusy(null); say(r, 'Marked live.');
     if (r.ok) load(filter);
+  };
+
+  const takeDown = async (s) => {
+    setBusy(s.id); setMsg(''); setConfirmDown(null);
+    try {
+      const lt = await listTenants();
+      const rows = lt.ok && Array.isArray(lt.data) ? lt.data : null;
+      if (!rows) { setMsg('Could not read the list of sites, so nothing was changed. Try again.'); return; }
+      const t = rows.find((x) => (x.schema_name || x.schema) === s.tenant_schema);
+      if (t) {
+        const d = await deleteTenant(t.id);
+        if (!d.ok) { setMsg('Could not remove the site: ' + plainErr(d.data || d.error) + ' The entry was left as it is.'); return; }
+      }
+      const r = await reviewSubmission(s.id, 'archive', 'Taken down by the admin.');
+      if (!r.ok) { setMsg('The site was removed, but archiving the entry failed: ' + plainErr(r.data) + ' Press Archive.'); load(filter); return; }
+      setMsg('"' + s.tenant_schema + '" was taken down and the entry archived.');
+      load(filter);
+    } finally { setBusy(null); }
   };
 
   const hostIt = async (s) => {
@@ -194,6 +213,9 @@ export default function SubmissionsPage() {
             {s.status === 'live' && (
               <div className="acts">
                 {s.site_exists === false ? <div className="hstat" style={{ flexBasis: '100%', color: '#ffb4bf' }}>This site no longer exists on the platform. Archive this entry.</div> : (s.live_url ? <a className="b ok" style={{ textDecoration: 'none' }} href={s.live_url} target="_blank" rel="noreferrer">Open site</a> : null)}
+                {s.site_exists !== false ? (confirmDown === s.id
+                  ? <><span className="hstat" style={{ flexBasis: '100%', color: '#ffb4bf' }}>This deletes the site and any data it stored. The student entry is archived.</span><button className="b bad" disabled={busy === s.id} onClick={() => takeDown(s)}>Yes, take it down</button><button className="b ghost" onClick={() => setConfirmDown(null)}>Cancel</button></>
+                  : <button className="b bad" disabled={busy === s.id} onClick={() => setConfirmDown(s.id)}>Take down site</button>) : null}
                 <button className="b ghost" disabled={busy === s.id} onClick={() => act(s.id, 'archive')}>Archive</button>
               </div>
             )}
