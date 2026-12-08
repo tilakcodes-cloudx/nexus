@@ -3,6 +3,7 @@ from django.utils import timezone
 
 from tenants.models import Submission, Tenant
 from tenants.submissions import _ttl_days
+from tenants.audit import audit
 from tenants.teardown import teardown_tenant
 
 
@@ -36,4 +37,5 @@ class Command(BaseCommand):
             s.reviewed_by = 'expiry job'
             s.review_note = 'Expired on %s and taken down automatically.' % s.expires_at.date()
             s.save()
+            audit('expiry job', 'site.expired', 'site %s' % s.tenant_schema, 'expired %s' % s.expires_at.date())
             self.stdout.write('  taken down %s' % what)

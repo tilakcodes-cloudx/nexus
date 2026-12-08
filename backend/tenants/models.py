@@ -148,3 +148,12 @@ class SiteReport(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     handled_by = models.CharField(max_length=150, blank=True, default='')
     handled_at = models.DateTimeField(null=True, blank=True)
+
+
+class AuditEntry(models.Model):
+    """Append-only record of admin actions (who did what to which site/submission, and when). No edit or delete endpoint exists."""
+    actor = models.CharField(max_length=150)
+    action = models.CharField(max_length=40)
+    target = models.CharField(max_length=120, blank=True, default='')
+    detail = models.CharField(max_length=500, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)

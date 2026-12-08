@@ -6,6 +6,7 @@ from .models import Tenant
 from .serializers import TenantSerializer
 from .k8s_provisioner import deprovision_tenant_namespace
 from .teardown import teardown_tenant
+from .audit import audit
 from rest_framework.decorators import api_view
 from rest_framework.response import Response as DRFResponse
 import random
@@ -24,6 +25,7 @@ class TenantViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         tenant = serializer.save()  # <-- schema creation happens here, inside .save()
+        audit(request.user.get_username(), 'site.create', 'site %s' % tenant.schema_name)
         return Response(
             TenantSerializer(tenant).data,
             status=status.HTTP_201_CREATED
@@ -39,6 +41,7 @@ class TenantViewSet(viewsets.ModelViewSet):
         tenant = self.get_object()
         schema = tenant.schema_name
         steps, schema_ok = teardown_tenant(tenant)
+        audit(request.user.get_username(), 'site.delete', 'site %s' % schema, 'ok' if schema_ok else 'FAILED at the schema step')
         if not schema_ok:
             return JsonResponse({'ok': False, 'schema_name': schema, 'steps': steps}, status=500)
         return JsonResponse({'ok': all(s['ok'] for s in steps),

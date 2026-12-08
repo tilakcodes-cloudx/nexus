@@ -22,7 +22,8 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from .builds import GIT_RE, REF_RE
-from .models import SiteReport, Submission, Tenant
+from .audit import audit
+from .models import AuditEntry, SiteReport, Submission, Tenant
 from .serializers import RESERVED_SUBDOMAINS
 from .views import _is_admin
 
@@ -302,6 +303,7 @@ def submission_review(request, pk):
     s.save()
     if action == 'archive':
         _close_reports(s, s.reviewed_by)
+    audit(s.reviewed_by, 'review.' + action, '%s (#%d)' % (s.title[:60], s.pk), note)
     return Response(_adm(s))
 
 
@@ -323,6 +325,7 @@ def submission_link(request, pk):
     s.status, s.tenant_schema = 'live', schema
     s.expires_at = _new_expiry()
     s.save()
+    audit(request.user.get_username(), 'site.live', 'site %s - %s (#%d)' % (schema, s.title[:60], s.pk))
     return Response(_adm(s))
 
 
@@ -356,6 +359,7 @@ def submission_renew(request, pk):
         return Response({'detail': 'Sites do not expire on this install (NEXUS_SITE_TTL_DAYS is not set).'}, status=400)
     s.expires_at = new
     s.save()
+    audit(request.user.get_username(), 'site.renew', 'site %s - %s (#%d)' % (s.tenant_schema, s.title[:60], s.pk), 'until %s' % new.date())
     return Response(_adm(s))
 
 
@@ -402,4 +406,14 @@ def report_resolve(request, pk):
     r.status = 'dismissed' if action == 'dismiss' else 'actioned'
     r.handled_by, r.handled_at = request.user.get_username(), timezone.now()
     r.save()
+    audit(r.handled_by, 'report.' + action, 'site %s (report #%d)' % (r.site, r.pk), r.reason[:200])
     return Response({'ok': True})
+
+
+@api_view(['GET'])
+def audit_log(request):
+    """Admin only: the 200 most recent audit entries, newest first."""
+    if not _staff(request):
+        return Response({'detail': 'Admin only.'}, status=403)
+    return Response([{'id': a.id, 'when': a.created_at.isoformat(), 'actor': a.actor, 'action': a.action,
+                      'target': a.target, 'detail': a.detail} for a in AuditEntry.objects.order_by('-id')[:200]])
