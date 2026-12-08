@@ -1,0 +1,54 @@
+# Daily job: take down student sites whose expiry has passed (see backend/tenants/management/commands/expire_sites.py).
+# EXPIRE_ARGS="" -> dry run (lists only). EXPIRE_ARGS="--apply" -> really takes sites down.
+# NEXUS_SITE_TTL_DAYS must match backend-deployment.yaml; if it is unset/0 the job does nothing.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: expire-sites
+  namespace: nexus
+spec:
+  schedule: "30 2 * * *"
+  timeZone: Asia/Kolkata
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            app: expire-sites
+        spec:
+          serviceAccountName: nexus-backend
+          restartPolicy: Never
+          imagePullSecrets:
+            - name: ghcr-secret
+          containers:
+            - name: expire-sites
+              image: ghcr.io/tilakcodes-cloudx/nexus-backend:latest
+              imagePullPolicy: Always
+              command: ["sh", "-c", "cd /app && python manage.py expire_sites $EXPIRE_ARGS"]
+              resources:
+                requests: {cpu: 50m, memory: 128Mi}
+                limits: {memory: 512Mi}
+              env:
+                - name: EXPIRE_ARGS
+                  value: "--apply"
+                - name: DJANGO_SECRET_KEY
+                  valueFrom: {secretKeyRef: {name: nexus-secrets, key: DJANGO_SECRET_KEY}}
+                - name: DB_NAME
+                  value: nexus
+                - name: DB_USER
+                  value: nexus_app
+                - name: DB_PASSWORD
+                  valueFrom: {secretKeyRef: {name: nexus-secrets, key: DB_APP_PASSWORD}}
+                - name: DB_HOST
+                  value: postgres
+                - name: DB_PORT
+                  value: "5432"
+                - name: NEXUS_BASE_DOMAIN
+                  value: ssmrvnexus.in
+                - name: NEXUS_SITE_TTL_DAYS
+                  value: "180"
