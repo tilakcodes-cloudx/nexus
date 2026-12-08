@@ -7,7 +7,7 @@ import { isLoggedIn } from '../lib/auth';
 // Pages that don't require a login.
 const PUBLIC_PATHS = ['/login', '/'];
 // The student submission pages are public: students never log in.
-const isPublicPath = (p) => PUBLIC_PATHS.includes(p) || p === '/submit' || (p || '').startsWith('/submit/');
+const isPublicPath = (p) => PUBLIC_PATHS.includes(p) || p === '/submit' || (p || '').startsWith('/submit/') || p === '/showcase';
 
 export default function AuthGate({ children }) {
   const router = useRouter();

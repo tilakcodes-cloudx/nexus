@@ -193,7 +193,7 @@ export default function SubmissionsPage() {
             )}
             {s.status === 'live' && (
               <div className="acts">
-                {s.live_url ? <a className="b ok" style={{ textDecoration: 'none' }} href={s.live_url} target="_blank" rel="noreferrer">Open site</a> : null}
+                {s.site_exists === false ? <div className="hstat" style={{ flexBasis: '100%', color: '#ffb4bf' }}>This site no longer exists on the platform. Archive this entry.</div> : (s.live_url ? <a className="b ok" style={{ textDecoration: 'none' }} href={s.live_url} target="_blank" rel="noreferrer">Open site</a> : null)}
                 <button className="b ghost" disabled={busy === s.id} onClick={() => act(s.id, 'archive')}>Archive</button>
               </div>
             )}

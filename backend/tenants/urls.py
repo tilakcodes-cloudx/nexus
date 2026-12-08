@@ -11,6 +11,7 @@ urlpatterns = router.urls + [
     path('builds/', build_start),
     path('builds/<str:job_id>/', build_status),
     path('submissions/', sb.submissions),
+    path('submissions/showcase/', sb.showcase),
     path('submissions/status/<str:token>/', sb.submission_status),
     path('submissions/status/<str:token>/resubmit/', sb.submission_resubmit),
     path('submissions/<int:pk>/review/', sb.submission_review),

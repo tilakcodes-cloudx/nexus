@@ -164,7 +164,13 @@ def submissions(request):
         st = request.query_params.get('status')
         if st:
             qs = qs.filter(status=st)
-        return Response([_adm(s) for s in qs[:500]])
+        exist = set(Tenant.objects.values_list('schema_name', flat=True))
+        rows = []
+        for s in qs[:500]:
+            d = _adm(s)
+            d['site_exists'] = (s.tenant_schema in exist) if s.status == 'live' else None
+            rows.append(d)
+        return Response(rows)
     d = request.data
     if str(d.get('website') or '').strip():          # hidden trap field: only bots fill it
         return Response({'status': 'submitted', 'token': secrets.token_urlsafe(24)}, status=201)
@@ -276,3 +282,16 @@ def submission_link(request, pk):
     s.status, s.tenant_schema = 'live', schema
     s.save()
     return Response(_adm(s))
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def showcase(request):
+    """Public gallery: only live submissions whose site still exists. No email, roll number or review notes."""
+    if not _on():
+        return _off()
+    rows = list(Submission.objects.filter(status='live').exclude(tenant_schema='').order_by('-updated_at')[:200])
+    exist = set(Tenant.objects.filter(schema_name__in=[x.tenant_schema for x in rows]).values_list('schema_name', flat=True))
+    return Response([{'title': x.title, 'description': (x.description or '')[:300], 'student_name': x.student_name,
+                      'department': x.department, 'stack': x.stack, 'live_url': _live_url(x),
+                      'since': x.updated_at.isoformat()} for x in rows if x.tenant_schema in exist])

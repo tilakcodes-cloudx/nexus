@@ -81,6 +81,7 @@ export default function SubmitPage() {
                 <div className="err"><ul>{Object.entries(errs).map(([k, v]) => <li key={k}>{LABELS[k] ? <b>{LABELS[k]}: </b> : null}{Array.isArray(v) ? v.join(' ') : String(v)}</li>)}</ul></div>
               )}
               <button className="go" disabled={busy} onClick={send}>{busy ? 'Checking your repository...' : 'Submit project'}</button>
+              <p style={{ marginTop: 12, fontSize: 12, color: 'var(--dim)', lineHeight: 1.6 }}>If your project is hosted, its title, your name, your department and description are shown publicly on the <a href="/showcase">showcase</a>.</p>
             </div>
           </>
         )}
