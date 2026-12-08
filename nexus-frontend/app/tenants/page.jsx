@@ -354,6 +354,8 @@ export default function TenantsPage() {
     const o = { name: s.name.trim().toLowerCase(), image: s.image.trim() || image.trim(), port: parseInt(s.port, 10) || 8080, env };
     const r = parseInt(s.replicas, 10); if (r > 0) o.replicas = r;
     const g = parseInt(s.volGb, 10) || 0; if (g > 0) { o.volume_gb = g; o.volume_path = s.volPath.trim() || '/data'; }
+    const ex = (s.pub || '').split(',').map((t) => t.trim()).filter(Boolean).map((t) => { const m = t.match(/^(\d{1,5}):(\d{1,5})(?:\/(tcp|udp))?$/i); return m ? { public_port: parseInt(m[1], 10), port: parseInt(m[2], 10), protocol: (m[3] || 'tcp').toUpperCase() } : { public_port: t, port: t }; });
+    if (ex.length) o.expose = ex;
     return o;
   });
   const buildFromGit = async () => {
@@ -483,12 +485,14 @@ export default function TenantsPage() {
                     </div>
                     <div style={LBL}>Image (empty = main image)</div><input className="mono" style={{ width: '100%', marginBottom: 6 }} placeholder="same as main" value={s.image} onChange={(e) => up('image', e.target.value)} />
                     <div style={LBL}>Environment (NAME=value per line)</div><textarea style={{ width: '100%', marginBottom: 6 }} placeholder="PORT=9000" value={s.env} onChange={(e) => up('env', e.target.value)} />
+                    <div style={LBL}>Public ports (public:container, optional, admin only; example 31914:9100 or 31514:514/udp; allowed range 31000-31999)</div>
+                    <input className="mono" style={{ width: '100%', marginBottom: 6 }} placeholder="31914:9100" value={s.pub || ''} onChange={(e) => up('pub', e.target.value)} />
                     <div style={{ display: 'flex', gap: 8 }}>
                       <div style={{ flex: 1 }}><div style={LBL}>Volume GB (0 = none)</div><input className="mono" style={{ width: '100%' }} value={s.volGb} disabled={!!s.saved} onChange={(e) => up('volGb', e.target.value)} /></div>
                       <div style={{ flex: 3 }}><div style={LBL}>Mount path</div><input className="mono" style={{ width: '100%' }} placeholder="/data" value={s.volPath} disabled={!!s.saved} onChange={(e) => up('volPath', e.target.value)} /></div>
                     </div>
                   </div>); })}
-                <button type="button" disabled={svcs.length >= 6} onClick={() => setSvcs([...svcs, { name: '', image: '', port: '8080', replicas: '1', env: '', volGb: '0', volPath: '/data', saved: false }])}>+ Add service</button>
+                <button type="button" disabled={svcs.length >= 6} onClick={() => setSvcs([...svcs, { name: '', image: '', port: '8080', replicas: '1', env: '', volGb: '0', volPath: '/data', pub: '', saved: false }])}>+ Add service</button>
               </div>
             </>)}
             <div className="field"><label>Subdomain</label><input className="mono" value={sub} readOnly /></div>
@@ -554,7 +558,7 @@ export default function TenantsPage() {
                 {t.id ? <button className="go" style={{ background: 'none', border: 0, cursor: 'pointer' }} onClick={() => {
                   setEditing(t); setName(t.n); setImage(t.image); setAppPort(String(t.port || 8080)); setHealthPath(t.health || '/');
                   setEnvText(Object.entries(t.env).map(([k, v]) => k + '=' + v).join('\n')); setWantDb(t.database); setVolGb(String(t.volumeGb || 0)); setVolPath(t.volumePath || '/data'); setHtml(t.html);
-                  setSvcs((t.services || []).map((x) => ({ name: x.name || '', image: x.image || '', port: String(x.port || 8080), replicas: String(x.replicas || 1), env: Object.entries(x.env || {}).map(([k, v]) => k + '=' + v).join('\n'), volGb: String(x.volume_gb || 0), volPath: x.volume_path || '/data', saved: true })));
+                  setSvcs((t.services || []).map((x) => ({ name: x.name || '', image: x.image || '', port: String(x.port || 8080), replicas: String(x.replicas || 1), env: Object.entries(x.env || {}).map(([k, v]) => k + '=' + v).join('\n'), volGb: String(x.volume_gb || 0), volPath: x.volume_path || '/data', pub: (x.expose || []).map((e) => e.public_port + ':' + e.port + (e.protocol && e.protocol !== 'TCP' ? '/' + e.protocol.toLowerCase() : '')).join(', '), saved: true })));
                   window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}>Edit</button> : null}
                 {t.id ? <button className="del" onClick={() => { setConfirm(t); setTyped(''); }}>Delete</button> : null}
