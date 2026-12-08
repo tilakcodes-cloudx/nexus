@@ -1,0 +1,18 @@
+# NEXUS installer settings. Copy to install.conf, fill in, then: chmod 600 install.conf
+# Run:  sudo ./install/install.sh --check --config install.conf
+
+# --- required ---
+NEXUS_DOMAIN="example.com"                 # apex domain; the app lives at app.<domain>, the API at api.<domain>
+CLOUDFLARE_TUNNEL_TOKEN=""                 # Cloudflare Zero Trust > Networks > Tunnels > your tunnel > token
+ADMIN_USERNAME="admin"
+ADMIN_PASSWORD=""                          # at least 12 characters, not the username
+REGISTRY_USER=""                           # GitHub user that owns the container registry (ghcr.io)
+REGISTRY_TOKEN=""                          # GitHub token with read:packages + write:packages
+
+# --- optional (defaults shown) ---
+#REGISTRY_OWNER=""                         # ghcr.io owner (lowercase); defaults to REGISTRY_USER
+#NEXUS_SUBMISSIONS="off"                   # on = student-submission workflow (college mode)
+#NEXUS_MAX_SITES="30"                      # hard cap on hosted sites
+#NEXUS_SITE_TTL_DAYS="0"                   # 0 = sites never expire
+#REPO_URL="https://github.com/tilakcodes-cloudx/nexus.git"
+#REPO_REF="main"
