@@ -4,6 +4,7 @@ A student proposes a project (a public GitHub repo that already has a Dockerfile
 link. Students have NO hosting rights. The platform admin reviews and hosts the good ones through the normal
 build-and-deploy path; this module only records the proposal, the decision and which site went live.
 Everything here is off unless NEXUS_SUBMISSIONS=on."""
+import hashlib
 import os
 import re
 import secrets
@@ -12,6 +13,7 @@ import urllib.parse
 import urllib.request
 from datetime import timedelta
 
+from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import validate_email
 from django.utils import timezone
@@ -20,7 +22,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from .builds import GIT_RE, REF_RE
-from .models import Submission, Tenant
+from .models import SiteReport, Submission, Tenant
 from .serializers import RESERVED_SUBDOMAINS
 from .views import _is_admin
 
@@ -63,6 +65,24 @@ def _new_expiry(base=None):
     return start + timedelta(days=d)
 
 
+def _open_reports(s):
+    if s.status != 'live':
+        return []
+    return [{'id': r.id, 'reason': r.reason, 'contact': r.contact, 'created_at': r.created_at.isoformat()}
+            for r in s.reports.filter(status='open').order_by('created_at')[:10]]
+
+
+def _close_reports(s, who):
+    s.reports.filter(status='open').update(status='actioned', handled_by=who, handled_at=timezone.now())
+
+
+def _ip_hash(request):
+    ip = (request.META.get('HTTP_CF_CONNECTING_IP')
+          or (request.META.get('HTTP_X_FORWARDED_FOR') or '').split(',')[0].strip()
+          or request.META.get('REMOTE_ADDR') or '')
+    return hashlib.sha256((settings.SECRET_KEY + '|' + ip).encode()).hexdigest()
+
+
 def _live_url(s):
     base = os.environ.get('NEXUS_BASE_DOMAIN', 'ssmrvnexus.in')
     return 'https://%s.%s' % (s.tenant_schema, base) if s.status == 'live' and s.tenant_schema else ''
@@ -81,7 +101,8 @@ def _adm(s):
               'roll_no': s.roll_no, 'department': s.department, 'guide': s.guide, 'stack': s.stack,
               'reviewed_by': s.reviewed_by, 'tenant_schema': s.tenant_schema,
               'expires_at': s.expires_at.isoformat() if s.expires_at else None,
-              'days_left': (s.expires_at - timezone.now()).days if s.expires_at and s.status == 'live' else None})
+              'days_left': (s.expires_at - timezone.now()).days if s.expires_at and s.status == 'live' else None,
+              'reports': _open_reports(s)})
     return d
 
 
@@ -279,6 +300,8 @@ def submission_review(request, pk):
     s.status, s.review_note = table[action], note
     s.reviewed_by, s.reviewed_at = request.user.get_username(), timezone.now()
     s.save()
+    if action == 'archive':
+        _close_reports(s, s.reviewed_by)
     return Response(_adm(s))
 
 
@@ -312,7 +335,7 @@ def showcase(request):
     rows = list(Submission.objects.filter(status='live').exclude(tenant_schema='').order_by('-updated_at')[:200])
     exist = set(Tenant.objects.filter(schema_name__in=[x.tenant_schema for x in rows]).values_list('schema_name', flat=True))
     return Response([{'title': x.title, 'description': (x.description or '')[:300], 'student_name': x.student_name,
-                      'department': x.department, 'stack': x.stack, 'live_url': _live_url(x),
+                      'department': x.department, 'stack': x.stack, 'site': x.tenant_schema, 'live_url': _live_url(x),
                       'since': x.updated_at.isoformat()} for x in rows if x.tenant_schema in exist])
 
 
@@ -334,3 +357,49 @@ def submission_renew(request, pk):
     s.expires_at = new
     s.save()
     return Response(_adm(s))
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def report_site(request):
+    """Public: flag a showcase site. Stored for the admin; no email is sent."""
+    if not _on():
+        return _off()
+    d = request.data
+    if str(d.get('website') or '').strip():  # honeypot: pretend it worked
+        return Response({'ok': True})
+    site = str(d.get('site') or '').strip().lower()
+    reason = str(d.get('reason') or '').strip()
+    contact = str(d.get('contact') or '').strip()[:200]
+    if not 10 <= len(reason) <= 500:
+        return Response({'reason': 'Please say what is wrong, in 10 to 500 characters.'}, status=400)
+    sub = Submission.objects.filter(status='live', tenant_schema=site).exclude(tenant_schema='').first() if site else None
+    if not sub:
+        return Response({'detail': 'That site is not in the showcase.'}, status=404)
+    ip = _ip_hash(request)
+    if SiteReport.objects.filter(ip_hash=ip, created_at__gte=timezone.now() - timedelta(hours=24)).count() >= 5:
+        return Response({'detail': 'You have sent several reports today. Please try again tomorrow.'}, status=429)
+    if SiteReport.objects.filter(status='open').count() >= 500:
+        return Response({'detail': 'The report inbox is full right now. Please try again later.'}, status=429)
+    if SiteReport.objects.filter(submission=sub, status='open').count() >= 20:
+        return Response({'ok': True})  # already plenty open for this site
+    SiteReport.objects.create(submission=sub, site=site, reason=reason, contact=contact, ip_hash=ip)
+    return Response({'ok': True}, status=201)
+
+
+@api_view(['POST'])
+def report_resolve(request, pk):
+    if not _on():
+        return _off()
+    if not _staff(request):
+        return Response({'detail': 'Admin only.'}, status=403)
+    r = SiteReport.objects.filter(pk=pk).first()
+    if not r:
+        return Response({'detail': 'Not found.'}, status=404)
+    action = str(request.data.get('action') or '')
+    if action not in ('dismiss', 'actioned'):
+        return Response({'detail': 'action must be dismiss or actioned'}, status=400)
+    r.status = 'dismissed' if action == 'dismiss' else 'actioned'
+    r.handled_by, r.handled_at = request.user.get_username(), timezone.now()
+    r.save()
+    return Response({'ok': True})

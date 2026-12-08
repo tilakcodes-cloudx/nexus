@@ -135,3 +135,16 @@ class Submission(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+
+
+class SiteReport(models.Model):
+    """A public report about a showcase site (abuse, broken, copied...). Reviewed by the admin in the queue."""
+    submission = models.ForeignKey('Submission', null=True, blank=True, on_delete=models.SET_NULL, related_name='reports')
+    site = models.CharField(max_length=63)
+    reason = models.TextField()
+    contact = models.CharField(max_length=200, blank=True, default='')
+    ip_hash = models.CharField(max_length=64, blank=True, default='')
+    status = models.CharField(max_length=12, default='open')  # open | dismissed | actioned
+    created_at = models.DateTimeField(auto_now_add=True)
+    handled_by = models.CharField(max_length=150, blank=True, default='')
+    handled_at = models.DateTimeField(null=True, blank=True)
