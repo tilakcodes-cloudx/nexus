@@ -16,4 +16,5 @@ urlpatterns = router.urls + [
     path('submissions/status/<str:token>/resubmit/', sb.submission_resubmit),
     path('submissions/<int:pk>/review/', sb.submission_review),
     path('submissions/<int:pk>/link/', sb.submission_link),
+    path('submissions/<int:pk>/renew/', sb.submission_renew),
 ]

@@ -47,6 +47,22 @@ def _staff(request):
     return bool(u and u.is_authenticated and _is_admin(u))
 
 
+def _ttl_days():
+    try:
+        return max(0, int(os.environ.get('NEXUS_SITE_TTL_DAYS', '0') or 0))
+    except ValueError:
+        return 0
+
+
+def _new_expiry(base=None):
+    """Expiry for a site going live now, or extended from `base` if that is still in the future. None = sites never expire."""
+    d = _ttl_days()
+    if not d:
+        return None
+    start = base if base and base > timezone.now() else timezone.now()
+    return start + timedelta(days=d)
+
+
 def _live_url(s):
     base = os.environ.get('NEXUS_BASE_DOMAIN', 'ssmrvnexus.in')
     return 'https://%s.%s' % (s.tenant_schema, base) if s.status == 'live' and s.tenant_schema else ''
@@ -63,7 +79,9 @@ def _adm(s):
     d = _pub(s)
     d.update({'id': s.id, 'description': s.description, 'student_name': s.student_name, 'email': s.email,
               'roll_no': s.roll_no, 'department': s.department, 'guide': s.guide, 'stack': s.stack,
-              'reviewed_by': s.reviewed_by, 'tenant_schema': s.tenant_schema})
+              'reviewed_by': s.reviewed_by, 'tenant_schema': s.tenant_schema,
+              'expires_at': s.expires_at.isoformat() if s.expires_at else None,
+              'days_left': (s.expires_at - timezone.now()).days if s.expires_at and s.status == 'live' else None})
     return d
 
 
@@ -280,6 +298,7 @@ def submission_link(request, pk):
     if not Tenant.objects.filter(schema_name=schema).exists():
         return Response({'detail': 'No such tenant.'}, status=400)
     s.status, s.tenant_schema = 'live', schema
+    s.expires_at = _new_expiry()
     s.save()
     return Response(_adm(s))
 
@@ -295,3 +314,23 @@ def showcase(request):
     return Response([{'title': x.title, 'description': (x.description or '')[:300], 'student_name': x.student_name,
                       'department': x.department, 'stack': x.stack, 'live_url': _live_url(x),
                       'since': x.updated_at.isoformat()} for x in rows if x.tenant_schema in exist])
+
+
+@api_view(['POST'])
+def submission_renew(request, pk):
+    """Extend a live site by another NEXUS_SITE_TTL_DAYS, counted from its current expiry (or from now if that has passed)."""
+    if not _on():
+        return _off()
+    if not _staff(request):
+        return Response({'detail': 'Admin only.'}, status=403)
+    s = Submission.objects.filter(pk=pk).first()
+    if not s:
+        return Response({'detail': 'Not found.'}, status=404)
+    if s.status != 'live':
+        return Response({'detail': 'Only a live site can be renewed.'}, status=400)
+    new = _new_expiry(s.expires_at)
+    if new is None:
+        return Response({'detail': 'Sites do not expire on this install (NEXUS_SITE_TTL_DAYS is not set).'}, status=400)
+    s.expires_at = new
+    s.save()
+    return Response(_adm(s))

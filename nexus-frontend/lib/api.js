@@ -298,3 +298,4 @@ export const listSubmissions = (status) => adminJson(`${API_BASE}/api/submission
 export const reviewSubmission = (id, action, note) => adminJson(`${API_BASE}/api/submissions/${id}/review/`, { method: 'POST', body: JSON.stringify({ action, note: note || '' }) });
 export const linkSubmission = (id, schema_name) => adminJson(`${API_BASE}/api/submissions/${id}/link/`, { method: 'POST', body: JSON.stringify({ schema_name }) });
 export const getShowcase = () => pubJson(`${API_BASE}/api/submissions/showcase/`);
+export const renewSubmission = (id) => adminJson(`${API_BASE}/api/submissions/${id}/renew/`, { method: 'POST', body: '{}' });

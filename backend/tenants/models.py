@@ -129,6 +129,7 @@ class Submission(models.Model):
     expose_port = models.PositiveIntegerField(null=True, blank=True)
     check_note = models.CharField(max_length=300, blank=True, default="")
     tenant_schema = models.CharField(max_length=63, blank=True, default="")
+    expires_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import Nav from '@/components/Nav';
 import LightningRing from '@/components/LightningRing';
-import { listSubmissions, reviewSubmission, linkSubmission, listTenants, startBuild, getBuild, createTenant, deleteTenant } from '@/lib/api';
+import { listSubmissions, reviewSubmission, linkSubmission, listTenants, startBuild, getBuild, createTenant, deleteTenant, renewSubmission } from '@/lib/api';
 import { getUser } from '@/lib/auth';
 import { useRequireSuperAdmin } from '@/lib/guards';
 
@@ -86,6 +86,14 @@ export default function SubmissionsPage() {
     setBusy(s.id); setMsg('');
     const r = await linkSubmission(s.id, name);
     setBusy(null); say(r, 'Marked live.');
+    if (r.ok) load(filter);
+  };
+
+  const renew = async (s) => {
+    setBusy(s.id); setMsg('');
+    const r = await renewSubmission(s.id);
+    setBusy(null);
+    setMsg(r.ok ? 'Renewed.' : plainErr(r.data));
     if (r.ok) load(filter);
   };
 
@@ -183,6 +191,7 @@ export default function SubmissionsPage() {
               {s.requested_subdomain ? <div><b>Wants site name</b>{s.requested_subdomain}</div> : null}
               <div><b>Submitted</b>{new Date(s.created_at).toLocaleString()}</div>
               {s.reviewed_by ? <div><b>Reviewed by</b>{s.reviewed_by}</div> : null}
+              {s.status === 'live' && s.expires_at ? <div><b>Expires</b>{new Date(s.expires_at).toLocaleDateString()} ({s.days_left} days left)</div> : null}
             </div>
             {s.notes ? <div className="warn">{s.notes}</div> : null}
             {s.review_note ? <div className="note">{s.review_note}</div> : null}
@@ -216,6 +225,7 @@ export default function SubmissionsPage() {
                 {s.site_exists !== false ? (confirmDown === s.id
                   ? <><span className="hstat" style={{ flexBasis: '100%', color: '#ffb4bf' }}>This deletes the site and any data it stored. The student entry is archived.</span><button className="b bad" disabled={busy === s.id} onClick={() => takeDown(s)}>Yes, take it down</button><button className="b ghost" onClick={() => setConfirmDown(null)}>Cancel</button></>
                   : <button className="b bad" disabled={busy === s.id} onClick={() => setConfirmDown(s.id)}>Take down site</button>) : null}
+                {s.site_exists !== false ? <button className="b ghost" disabled={busy === s.id} onClick={() => renew(s)}>Renew</button> : null}
                 <button className="b ghost" disabled={busy === s.id} onClick={() => act(s.id, 'archive')}>Archive</button>
               </div>
             )}
