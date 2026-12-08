@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import Nav from '@/components/Nav';
 import LightningRing from '@/components/LightningRing';
-import { listSubmissions, reviewSubmission, linkSubmission, listTenants, startBuild, getBuild, createTenant, deleteTenant, renewSubmission } from '@/lib/api';
+import { listSubmissions, reviewSubmission, linkSubmission, listTenants, startBuild, getBuild, createTenant, deleteTenant, renewSubmission, resolveReport } from '@/lib/api';
 import { getUser } from '@/lib/auth';
 import { useRequireSuperAdmin } from '@/lib/guards';
 
@@ -95,6 +95,13 @@ export default function SubmissionsPage() {
     setBusy(null);
     setMsg(r.ok ? 'Renewed.' : plainErr(r.data));
     if (r.ok) load(filter);
+  };
+
+  const dismissReport = async (r) => {
+    setMsg('');
+    const x = await resolveReport(r.id, 'dismiss');
+    setMsg(x.ok ? 'Report dismissed.' : plainErr(x.data));
+    if (x.ok) load(filter);
   };
 
   const takeDown = async (s) => {
@@ -192,6 +199,17 @@ export default function SubmissionsPage() {
               <div><b>Submitted</b>{new Date(s.created_at).toLocaleString()}</div>
               {s.reviewed_by ? <div><b>Reviewed by</b>{s.reviewed_by}</div> : null}
               {s.status === 'live' && s.expires_at ? <div><b>Expires</b>{new Date(s.expires_at).toLocaleDateString()} ({s.days_left} days left)</div> : null}
+              {(s.reports || []).length ? (
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <b>Reports ({s.reports.length})</b>
+                  {s.reports.map((r) => (
+                    <div key={r.id} style={{ marginTop: 6 }}>
+                      {r.reason}{r.contact ? ' (' + r.contact + ')' : ''}{' '}
+                      <button className="b ghost" onClick={() => dismissReport(r)}>Dismiss</button>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
             </div>
             {s.notes ? <div className="warn">{s.notes}</div> : null}
             {s.review_note ? <div className="note">{s.review_note}</div> : null}
