@@ -6,6 +6,8 @@ import { isLoggedIn } from '../lib/auth';
 
 // Pages that don't require a login.
 const PUBLIC_PATHS = ['/login', '/'];
+// The student submission pages are public: students never log in.
+const isPublicPath = (p) => PUBLIC_PATHS.includes(p) || p === '/submit' || (p || '').startsWith('/submit/');
 
 export default function AuthGate({ children }) {
   const router = useRouter();
@@ -13,7 +15,7 @@ export default function AuthGate({ children }) {
   const [checked, setChecked] = useState(false);
 
   useEffect(() => {
-    const isPublic = PUBLIC_PATHS.includes(pathname);
+    const isPublic = isPublicPath(pathname);
     if (!isLoggedIn() && !isPublic) {
       router.replace('/login');
     } else {
@@ -22,7 +24,7 @@ export default function AuthGate({ children }) {
   }, [pathname, router]);
 
   // On public pages, render immediately.
-  if (PUBLIC_PATHS.includes(pathname)) return children;
+  if (isPublicPath(pathname)) return children;
 
   // On protected pages, render only after the auth check clears,
   // so we never flash protected content to a logged-out visitor.

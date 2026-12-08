@@ -88,6 +88,18 @@ def check_dockerfile(url, ref):
     return {'found': True, 'port': ports[0] if ports else None, 'warnings': warnings}
 
 
+def _expose_problem(chk):
+    """Hosting rule: the Dockerfile must declare the port the app listens on (EXPOSE, 1024-65535)."""
+    if os.environ.get('NEXUS_REQUIRE_EXPOSE', 'on').strip().lower() == 'off' or chk.get('found') is not True:
+        return None
+    p = chk.get('port')
+    if p is None:
+        return {'git_url': 'The Dockerfile has no EXPOSE line. Add one that names the port your app listens on, for example "EXPOSE 8080". It must be 1024 or higher.'}
+    if p < 1024 or p > 65535:
+        return {'git_url': 'The Dockerfile says EXPOSE %d. Sites run without root, so use a port from 1024 to 65535 and make your app listen on it, for example "EXPOSE 8080".' % p}
+    return None
+
+
 def _clean(d, self_pk=None):
     err = {}
 
@@ -167,6 +179,9 @@ def submissions(request):
     chk = check_dockerfile(data['git_url'], data['git_ref'])
     if chk['found'] is False:
         return Response(_no_dockerfile(data['git_ref']), status=400)
+    prob = _expose_problem(chk)
+    if prob:
+        return Response(prob, status=400)
     note = '; '.join(chk['warnings']) if chk['found'] else 'Could not verify the Dockerfile (GitHub unreachable); the admin will check.'
     sub = Submission.objects.create(token=secrets.token_urlsafe(24), dockerfile_found=chk['found'],
                                     expose_port=chk['port'], check_note=note[:300], **data)
@@ -207,6 +222,9 @@ def submission_resubmit(request, token):
     chk = check_dockerfile(data['git_url'], data['git_ref'])
     if chk['found'] is False:
         return Response(_no_dockerfile(data['git_ref']), status=400)
+    prob = _expose_problem(chk)
+    if prob:
+        return Response(prob, status=400)
     for k, v in data.items():
         setattr(s, k, v)
     s.dockerfile_found, s.expose_port = chk['found'], chk['port']

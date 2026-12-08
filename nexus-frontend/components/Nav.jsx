@@ -16,6 +16,7 @@ const ADMIN_LINKS = [
   { n: '06', label: 'Nodes', href: '/nodes' },
   { n: '07', label: 'Cost', href: '/cost' },
   { n: '08', label: 'Drift', href: '/drift' },
+  { n: '09', label: 'Submissions', href: '/submissions' },
 ];
 
 // Tenant-user links — only their own world.

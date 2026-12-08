@@ -272,3 +272,28 @@ export async function getBuild(id) {
     return { ok: r.ok, status: r.status, data };
   } catch (e) { return { ok: false, status: 0, data: { detail: 'network error' } }; }
 }
+
+
+// ---------------- College project submissions ----------------
+// Student calls are PUBLIC on purpose (plain fetch, no token): a 401 must never log anyone out.
+async function pubJson(url, options = {}) {
+  try {
+    const r = await fetch(url, { cache: 'no-store', ...options, headers: { 'Content-Type': 'application/json', ...(options.headers || {}) } });
+    const data = await r.json().catch(() => ({}));
+    return { ok: r.ok, status: r.status, data };
+  } catch (e) { return { ok: false, status: 0, error: String(e), data: null }; }
+}
+export const submitProject = (body) => pubJson(`${API_BASE}/api/submissions/`, { method: 'POST', body: JSON.stringify(body) });
+export const getSubmissionStatus = (token) => pubJson(`${API_BASE}/api/submissions/status/${encodeURIComponent(token)}/`);
+export const resubmitProject = (token, body) => pubJson(`${API_BASE}/api/submissions/status/${encodeURIComponent(token)}/resubmit/`, { method: 'POST', body: JSON.stringify(body) });
+
+async function adminJson(url, options = {}) {
+  try {
+    const r = await authedFetch(url, { cache: 'no-store', ...options, headers: { 'Content-Type': 'application/json', ...(options.headers || {}) } });
+    const data = await r.json().catch(() => ({}));
+    return { ok: r.ok, status: r.status, data };
+  } catch (e) { return { ok: false, status: 0, error: String(e), data: null }; }
+}
+export const listSubmissions = (status) => adminJson(`${API_BASE}/api/submissions/${status ? '?status=' + encodeURIComponent(status) : ''}`);
+export const reviewSubmission = (id, action, note) => adminJson(`${API_BASE}/api/submissions/${id}/review/`, { method: 'POST', body: JSON.stringify({ action, note: note || '' }) });
+export const linkSubmission = (id, schema_name) => adminJson(`${API_BASE}/api/submissions/${id}/link/`, { method: 'POST', body: JSON.stringify({ schema_name }) });
