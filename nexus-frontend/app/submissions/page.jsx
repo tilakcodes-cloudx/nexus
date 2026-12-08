@@ -40,6 +40,18 @@ const TABS = [['submitted', 'Waiting'], ['needs_changes', 'Changes requested'], 
 const COLOR = { submitted: 'var(--amber)', needs_changes: 'var(--pink)', approved: 'var(--cyan)', live: 'var(--green)', rejected: 'var(--red)', archived: 'var(--dim)' };
 const slug = (t) => (t || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 28);
 
+const tailLog = (log) => {
+  let t = String(log || '').replace(/[\u001b\u009b]\[[0-9;]*[A-Za-z]/g, '');
+  if (t.length > 900) { t = t.slice(-900); const nl = t.indexOf('\n'); if (nl >= 0) t = t.slice(nl + 1); }
+  return t.trim();
+};
+const plainErr = (d) => {
+  if (!d) return 'No details returned.';
+  if (typeof d === 'string') return d.slice(0, 1200);
+  const parts = Object.entries(d).map(([k, v]) => (Array.isArray(v) ? v.join(' ') : (v && typeof v === 'object') ? JSON.stringify(v) : String(v)));
+  return parts.join('\n').slice(0, 1200);
+};
+
 export default function SubmissionsPage() {
   useRequireSuperAdmin();
   const [filter, setFilter] = useState('submitted');
@@ -101,7 +113,7 @@ export default function SubmissionsPage() {
         const g = await getBuild(st.data.id);
         if (!g.ok) { stat('Lost track of the build: ' + ((g.data && g.data.detail) || ('HTTP ' + g.status)), 'bad'); return; }
         if (g.data.state === 'succeeded') { image = g.data.image || ''; break; }
-        if (g.data.state === 'failed') { stat('Build failed.\n' + (g.data.log || '').slice(-700), 'bad'); return; }
+        if (g.data.state === 'failed') { stat('Build failed.\n' + tailLog(g.data.log), 'bad'); return; }
         stat('Building (' + ((n + 1) * 4) + 's)...', 'run');
       }
       if (!image) { stat('The build finished without an image, or took too long. Nothing was deployed.', 'bad'); return; }
@@ -110,7 +122,7 @@ export default function SubmissionsPage() {
       const u = getUser() || {};
       const host = window.location.hostname.replace(/^app\./, '');
       const ct = await createTenant({ name: (s.title || name).slice(0, 60), admin_email: u.email || ('admin@' + host), theme_color: '#22E0FF', subdomain: name, image, container_port: port, health_path: '/', env: {}, database: false, volume_gb: 0, volume_path: '/data', services: [] });
-      if (!ct.ok) { stat('Deploy refused: ' + JSON.stringify(ct.data || ct.error || {}).slice(0, 300) + '\nThe repository was built fine. Fix the cause and press Host again.', 'bad'); return; }
+      if (!ct.ok) { stat('Deploy refused: ' + plainErr(ct.data || ct.error) + '\nThe repository was built fine. Fix the cause and press Host again.', 'bad'); return; }
       const lk = await linkSubmission(s.id, name);
       if (!lk.ok) { stat('Deployed as "' + name + '" but recording it failed: ' + ((lk.data && lk.data.detail) || ('HTTP ' + lk.status)) + '\nPress Mark live with this same name.', 'bad'); return; }
       setHs((p) => { const q = { ...p }; delete q[s.id]; return q; });

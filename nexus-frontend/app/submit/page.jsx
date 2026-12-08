@@ -53,6 +53,7 @@ export default function SubmitPage() {
                 <li>The app must listen on a port of <b>1024 or higher</b>, declared with an <b>EXPOSE</b> line.</li>
                 <li>It runs <b>without root</b> and with a <b>read-only filesystem</b>, so it must not write files into its own folders. If it needs storage, say so in the description.</li>
                 <li>No passwords or keys in the repository.</li>
+                <li>Not sure how? Read the <a href="/submit/rules">step-by-step hosting guide</a>.</li>
               </ul>
             </div>
             <div className="card">
