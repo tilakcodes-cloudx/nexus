@@ -78,6 +78,8 @@ def _body(job_id, schema, url, ref):
                      'args': ['--context=dir:///src', '--dockerfile=/src/Dockerfile', '--no-push',
                               '--tar-path=/out/image.tar', '--destination=nexus-build:local'],
                      'volumeMounts': [{'name': 'src', 'mountPath': '/src'}, {'name': 'out', 'mountPath': '/out'}],
+                     'securityContext': {'appArmorProfile': {'type': 'Localhost',
+                                                              'localhostProfile': 'nexus-kaniko'}},
                      'resources': {'limits': {'cpu': '2', 'memory': '2Gi'}}},
                 ],
                 'containers': [
